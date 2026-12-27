@@ -49,6 +49,7 @@ function AlMaqbouliApp() {
   const [openKycModal, setOpenKycModal] = useState(false);
 
   useEffect(() => {
+    window.__MQB_BOOTED__ = true;
     void testConnection();
     let settled = false;
     const timeoutId = window.setTimeout(() => {
@@ -56,7 +57,7 @@ function AlMaqbouliApp() {
         settled = true;
         setAuthReady(true);
       }
-    }, 2500);
+    }, 1500);
 
     const unsub = onAuthStateChanged(
       auth,

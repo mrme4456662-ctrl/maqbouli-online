@@ -1,7 +1,5 @@
 import type { AccountType, BankName, ServiceCategory } from '../types/app';
 
-import balanceCardBgUrl from '../assets/images/navy_gold_card_bg_1798382615776.jpg';
-
 const envAdminList = (import.meta.env.VITE_ADMIN_EMAILS || '')
   .split(',')
   .map((item: string) => item.trim().toLowerCase())
@@ -12,7 +10,7 @@ export const ADMIN_EMAILS: string[] =
 export const ADMIN_EMAIL = ADMIN_EMAILS[0];
 export const SUPPORT_WHATSAPP_PHONE = import.meta.env.VITE_SUPPORT_WHATSAPP || '770000000';
 export const BRAND_LOGO_URL = './icons/app-icon-192.png';
-export const BALANCE_CARD_BG_URL = balanceCardBgUrl;
+export const BALANCE_CARD_BG_URL = './images/navy_gold_card_bg.jpg';
 
 export const ACCOUNT_TYPE_LABELS: Record<AccountType, string> = {
   user: 'مستخدم',

@@ -51,6 +51,65 @@
             return this[n];
           };
         }
+
+        window.__MQB_BOOTED__ = false;
+        window.__MQB_SHOW_ERROR__ = function (msg) {
+          if (window.__MQB_BOOTED__) return;
+          var root = document.getElementById('root');
+          if (!root) return;
+          var safe = String(msg || 'تعذر تحميل ملفات التطبيق').slice(0, 320);
+          root.innerHTML = '';
+
+          var wrap = document.createElement('div');
+          wrap.style.cssText =
+            'min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;background:linear-gradient(180deg,#071222 0%,#0b1b30 100%);color:#fff;padding:24px;text-align:center;font-family:Tajawal,system-ui,sans-serif;direction:rtl;';
+
+          var title = document.createElement('div');
+          title.textContent = 'تعذر تشغيل المقبولي أونلاين';
+          title.style.cssText = 'font-size:19px;font-weight:800;color:#ffd97d;';
+
+          var desc = document.createElement('div');
+          desc.textContent = safe;
+          desc.style.cssText =
+            'font-size:12px;color:#9AA8BC;background:rgba(239,68,68,0.12);border:1px solid rgba(239,68,68,0.35);border-radius:12px;padding:10px 14px;max-width:340px;word-break:break-word;direction:ltr;';
+
+          var btn = document.createElement('button');
+          btn.textContent = 'إعادة المحاولة';
+          btn.style.cssText =
+            'height:48px;padding:0 28px;border:none;border-radius:14px;background:#ffd97d;color:#071222;font-weight:700;font-size:15px;cursor:pointer;';
+          btn.onclick = function () { window.location.reload(); };
+
+          wrap.appendChild(title);
+          wrap.appendChild(desc);
+          wrap.appendChild(btn);
+          root.appendChild(wrap);
+        };
+
+        window.addEventListener('error', function (ev) {
+          if (window.__MQB_BOOTED__) return;
+          var target = ev && ev.target;
+          if (target && (target.tagName === 'SCRIPT' || target.tagName === 'LINK')) {
+            var src = target.src || target.href || '';
+            if (src.indexOf('fonts.googleapis.com') !== -1 || src.indexOf('fonts.gstatic.com') !== -1) {
+              return;
+            }
+            window.__MQB_SHOW_ERROR__('Failed to load resource: ' + src);
+            return;
+          }
+          window.__MQB_SHOW_ERROR__((ev && ev.message) || 'Runtime error during boot');
+        }, true);
+
+        window.addEventListener('unhandledrejection', function (ev) {
+          if (window.__MQB_BOOTED__) return;
+          var r = ev && ev.reason;
+          window.__MQB_SHOW_ERROR__(r && r.message ? r.message : String(r || 'Unhandled promise rejection'));
+        });
+
+        window.setTimeout(function () {
+          if (!window.__MQB_BOOTED__) {
+            window.__MQB_SHOW_ERROR__('Boot timeout: يرجى تحديث Android System WebView أو إعادة المحاولة.');
+          }
+        }, 7000);
       })();
     </script>
   </head>
