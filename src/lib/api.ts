@@ -1,5 +1,6 @@
 import {
   collection,
+  deleteDoc,
   doc,
   getDoc,
   getDocs,
@@ -27,16 +28,27 @@ import {
   verifySecret,
 } from './crypto';
 import { auth, db, handleFirestoreError, OperationType } from './firebase';
-import { ADMIN_EMAIL, ADMIN_EMAILS } from '../data/catalog';
+import {
+  ADMIN_EMAIL,
+  ADMIN_EMAILS,
+  DEFAULT_POINT_COMMISSION_PERCENT,
+  DEFAULT_SAR_TO_YER_RATE,
+  SUPPORT_WHATSAPP_PHONE,
+} from '../data/catalog';
 import type {
   Account,
   AccountType,
   AdminConfig,
+  AppSettings,
   BankName,
+  CurrencyCode,
   DirectoryEntry,
   IdType,
   OrderRecord,
   ShortPayCode,
+  StaffMember,
+  StaffRoleType,
+  SupportTicket,
   TopupRequest,
   Wallet,
 } from '../types/app';
@@ -198,8 +210,10 @@ export async function registerAccount(input: RegisterAccountInput): Promise<{ ac
         code,
         fullName: accountData.fullName,
         accountType: input.accountType,
+        activityType: accountData.activityType,
         activityName: accountData.activityName,
         city: accountData.city,
+        district: accountData.district,
         isBlocked: false,
         updatedAt: serverTimestamp(),
       };
@@ -324,7 +338,7 @@ export async function executeAtomicTransfer(params: {
   pin: string;
   idempotencyKey: string;
   txType?: 'transfer' | 'point_pay';
-}): Promise<{ txRef: string; balanceAfter: number }> {
+}): Promise<{ txRef: string; balanceAfter: number; commissionEarned?: number }> {
   const { sender, recipient, amount, note, pin, idempotencyKey, txType = 'transfer' } = params;
   if (sender.isBlocked) throw new Error('حسابك محظور حالياً. تواصل مع الإدارة.');
   if (recipient.isBlocked) throw new Error('حساب المستقبل محظور ولا يمكن التحويل إليه.');
@@ -335,6 +349,21 @@ export async function executeAtomicTransfer(params: {
   }
 
   await verifyAccountPinOrLock(sender, pin);
+
+  let commissionPercent = 0;
+  if (
+    txType === 'point_pay' &&
+    (recipient.accountType === 'point' || recipient.accountType === 'merchant' || recipient.accountType === 'agent')
+  ) {
+    try {
+      const settings = await getAppSettings();
+      commissionPercent = Number(settings.pointCommissionPercent || 0);
+    } catch {
+      commissionPercent = DEFAULT_POINT_COMMISSION_PERCENT;
+    }
+  }
+  const computedCommission =
+    commissionPercent > 0 ? Math.round((amount * commissionPercent) / 100 * 100) / 100 : 0;
 
   const txKey = sanitizeFirestoreId(idempotencyKey);
   const txRef = generateTxRef(txType === 'point_pay' ? 'PAY' : 'TX');
@@ -349,6 +378,7 @@ export async function executeAtomicTransfer(params: {
         return {
           txRef: String(existingTx.data().txRef),
           balanceAfter: Number(senderSnap.data()?.balance || 0),
+          commissionEarned: computedCommission,
         };
       }
 
@@ -364,6 +394,8 @@ export async function executeAtomicTransfer(params: {
 
       const senderBal = Number(senderWalletSnap.data().balance || 0);
       const recvBal = Number(recvWalletSnap.data().balance || 0);
+      const recvCommBal = Number(recvWalletSnap.data().commissionBalance || 0);
+      const recvCommEarned = Number(recvWalletSnap.data().commissionEarned || 0);
       const senderTransfers = Number(senderWalletSnap.data().totalTransfers || 0);
 
       if (senderBal < amount) {
@@ -398,11 +430,16 @@ export async function executeAtomicTransfer(params: {
         updatedAt: serverTimestamp(),
       });
 
-      tx.update(recvWalletRef, {
+      const recvUpdate: Record<string, unknown> = {
         balance: recvAfter,
         lastTxKey: txKey,
         updatedAt: serverTimestamp(),
-      });
+      };
+      if (computedCommission > 0) {
+        recvUpdate.commissionBalance = Number((recvCommBal + computedCommission).toFixed(2));
+        recvUpdate.commissionEarned = Number((recvCommEarned + computedCommission).toFixed(2));
+      }
+      tx.update(recvWalletRef, recvUpdate);
 
       tx.set(doc(db, 'ledger_entries', `${txKey}_debit`), {
         txRef,
@@ -436,13 +473,16 @@ export async function executeAtomicTransfer(params: {
         accountId: recipient.accountId,
         ownerUid: recipient.ownerUid,
         title: txType === 'point_pay' ? 'تم استلام دفعة نقطة حساب' : 'تم استلام تحويل مالي',
-        body: `وصلك مبلغ ${amount.toLocaleString('en-US')} ريال من ${sender.fullName} (${txRef}).`,
+        body:
+          computedCommission > 0
+            ? `وصلك مبلغ ${amount.toLocaleString('en-US')} ريال + عمولة نقطة ${computedCommission.toLocaleString('en-US')} ريال من ${sender.fullName} (${txRef}).`
+            : `وصلك مبلغ ${amount.toLocaleString('en-US')} ريال من ${sender.fullName} (${txRef}).`,
         kind: 'success',
         isRead: false,
         createdAt: serverTimestamp(),
       });
 
-      return { txRef, balanceAfter: senderAfter };
+      return { txRef, balanceAfter: senderAfter, commissionEarned: computedCommission };
     });
   } catch (error) {
     if (error instanceof Error && (error.message.includes('رصيدك') || error.message.includes('محفظة') || error.message.includes('PIN'))) {
@@ -450,6 +490,62 @@ export async function executeAtomicTransfer(params: {
     }
     handleFirestoreError(error, OperationType.WRITE, `transactions/${txKey}`);
   }
+}
+
+export async function settlePointCommissions(account: Account): Promise<{ txRef: string; amount: number; balanceAfter: number }> {
+  const txKey = generateIdempotencyKey('comm');
+  const txRef = generateTxRef('COM');
+
+  return runTransaction(db, async (tx) => {
+    const walletRef = doc(db, 'wallets', account.id);
+    const wSnap = await tx.get(walletRef);
+    if (!wSnap.exists()) throw new Error('المحفظة غير موجودة.');
+    const before = Number(wSnap.data().balance || 0);
+    const commBal = Number(wSnap.data().commissionBalance || 0);
+    if (commBal <= 0) throw new Error('لا توجد عمولات متاحة للترحيل حالياً.');
+    const after = Number((before + commBal).toFixed(2));
+
+    tx.set(doc(db, 'transactions', txKey), {
+      txRef,
+      idempotencyKey: txKey,
+      txType: 'commission',
+      fromAccountId: account.id,
+      toAccountId: account.id,
+      fromOwnerUid: account.ownerUid,
+      toOwnerUid: account.ownerUid,
+      participants: [account.ownerUid],
+      amount: commBal,
+      fee: 0,
+      status: 'completed',
+      note: 'ترحيل عمولات النقطة إلى الرصيد الأساسي',
+      fromName: 'محفظة العمولات',
+      toName: account.fullName,
+      createdAt: serverTimestamp(),
+    });
+
+    tx.update(walletRef, {
+      balance: after,
+      commissionBalance: 0,
+      lastTxKey: txKey,
+      updatedAt: serverTimestamp(),
+    });
+
+    tx.set(doc(db, 'ledger_entries', `${txKey}_credit`), {
+      txRef,
+      idempotencyKey: txKey,
+      accountId: account.id,
+      ownerUid: account.ownerUid,
+      txType: 'commission',
+      side: 'credit',
+      amount: commBal,
+      balanceBefore: before,
+      balanceAfter: after,
+      note: 'ترحيل أرباح وعمولات النقطة للمحفظة الأساسية',
+      createdAt: serverTimestamp(),
+    });
+
+    return { txRef, amount: commBal, balanceAfter: after };
+  });
 }
 
 export async function purchaseServiceOrder(params: {
@@ -564,27 +660,38 @@ export async function submitTopupRequest(params: {
   account: Account;
   bankName: BankName;
   amount: number;
+  currency?: CurrencyCode;
+  originalAmount?: number;
+  exchangeRate?: number;
   referenceNo: string;
   receiptData: string;
 }): Promise<string> {
-  const { account, bankName, amount, referenceNo, receiptData } = params;
+  const { account, bankName, amount, currency = 'YER', originalAmount, exchangeRate, referenceNo, receiptData } = params;
   if (!Number.isFinite(amount) || amount <= 0) throw new Error('أدخل مبلغ التغذية الصحيح.');
   const reqId = generateIdempotencyKey('topreq');
   const requestRef = generateTxRef('TOP');
-  await setDoc(doc(db, 'topup_requests', reqId), {
+  const payload: Record<string, unknown> = {
     requestRef,
     accountId: account.id,
     ownerUid: account.ownerUid,
     customerName: account.fullName,
     customerCode: account.code,
     bankName,
-    amount,
+    amount: Math.round(amount * 100) / 100,
+    currency,
     referenceNo: referenceNo.trim().slice(0, 80),
     receiptData: receiptData.slice(0, 260000),
     status: 'pending',
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
-  });
+  };
+  if (currency === 'SAR' && originalAmount && originalAmount > 0) {
+    payload.originalAmount = Math.round(originalAmount * 100) / 100;
+    if (exchangeRate && exchangeRate >= 1) {
+      payload.exchangeRate = Math.round(exchangeRate * 100) / 100;
+    }
+  }
+  await setDoc(doc(db, 'topup_requests', reqId), payload);
   return requestRef;
 }
 
@@ -847,6 +954,11 @@ export async function adminApproveTopupRequest(req: TopupRequest): Promise<void>
     const txKey = sanitizeFirestoreId(`top_${req.id}`);
     const txRef = generateTxRef('TOP');
 
+    const sarNote =
+      req.currency === 'SAR' && req.originalAmount
+        ? ` (${req.originalAmount} SAR × ${req.exchangeRate || ''})`
+        : '';
+
     tx.update(reqRef, { status: 'approved', updatedAt: serverTimestamp() });
     tx.set(doc(db, 'transactions', txKey), {
       txRef,
@@ -860,7 +972,7 @@ export async function adminApproveTopupRequest(req: TopupRequest): Promise<void>
       amount: req.amount,
       fee: 0,
       status: 'completed',
-      note: `تغذية عبر ${req.bankName} (${req.requestRef})`,
+      note: `تغذية عبر ${req.bankName}${sarNote} (${req.requestRef})`.slice(0, 300),
       fromName: req.bankName,
       toName: req.customerName,
       createdAt: serverTimestamp(),
@@ -880,7 +992,7 @@ export async function adminApproveTopupRequest(req: TopupRequest): Promise<void>
       amount: req.amount,
       balanceBefore: before,
       balanceAfter: after,
-      note: `اعتماد تغذية ${req.bankName} - ${req.requestRef}`,
+      note: `اعتماد تغذية ${req.bankName}${sarNote} - ${req.requestRef}`.slice(0, 300),
       createdAt: serverTimestamp(),
     });
     tx.set(doc(db, 'notifications', generateIdempotencyKey('notif')), {
@@ -1189,8 +1301,10 @@ export async function adminCreateQuickAccount(input: {
       code,
       fullName: input.fullName.trim().slice(0, 150),
       accountType: input.accountType,
+      activityType: (input.activityType || '').slice(0, 60),
       activityName: (input.activityName || '').slice(0, 150),
       city: (input.city || '').slice(0, 80),
+      district: '',
       isBlocked: false,
       updatedAt: serverTimestamp(),
     };
@@ -1244,37 +1358,272 @@ export async function adminCreateQuickAccount(input: {
   return { ...created, activationCode, tempPassword };
 }
 
-export async function adminFetchDashboardSnapshot(): Promise<{
+export async function getAppSettings(): Promise<AppSettings> {
+  try {
+    const snap = await getDoc(doc(db, 'app_settings', 'global'));
+    if (snap.exists()) {
+      const data = snap.data() as Partial<AppSettings>;
+      return {
+        sarToYerRate: Number(data.sarToYerRate || DEFAULT_SAR_TO_YER_RATE),
+        pointCommissionPercent: Number(
+          data.pointCommissionPercent !== undefined ? data.pointCommissionPercent : DEFAULT_POINT_COMMISSION_PERCENT,
+        ),
+        supportWhatsapp: String(data.supportWhatsapp || SUPPORT_WHATSAPP_PHONE),
+        updatedAt: data.updatedAt,
+      };
+    }
+  } catch {
+    // Fall back to catalog defaults if settings doc is not initialized yet
+  }
+  return {
+    sarToYerRate: DEFAULT_SAR_TO_YER_RATE,
+    pointCommissionPercent: DEFAULT_POINT_COMMISSION_PERCENT,
+    supportWhatsapp: SUPPORT_WHATSAPP_PHONE,
+  };
+}
+
+export async function adminSaveAppSettings(input: {
+  sarToYerRate: number;
+  pointCommissionPercent: number;
+  supportWhatsapp: string;
+}): Promise<AppSettings> {
+  const sarToYerRate = Number(input.sarToYerRate);
+  const pointCommissionPercent = Number(input.pointCommissionPercent);
+  const supportWhatsapp = input.supportWhatsapp.replace(/[^\d+]/g, '').slice(0, 20);
+  if (!Number.isFinite(sarToYerRate) || sarToYerRate < 1 || sarToYerRate > 10000) {
+    throw new Error('أدخل سعر صرف ريال سعودي صحيح.');
+  }
+  if (!Number.isFinite(pointCommissionPercent) || pointCommissionPercent < 0 || pointCommissionPercent > 25) {
+    throw new Error('نسبة عمولة النقاط يجب أن تكون بين 0% و 25%.');
+  }
+  if (supportWhatsapp.length < 6) {
+    throw new Error('أدخل رقم واتساب الدعم بشكل صحيح.');
+  }
+  await setDoc(doc(db, 'app_settings', 'global'), {
+    sarToYerRate,
+    pointCommissionPercent,
+    supportWhatsapp,
+    updatedAt: serverTimestamp(),
+  });
+  await setDoc(doc(db, 'audit_logs', generateIdempotencyKey('audit')), auditPayload(
+    'settings_updated',
+    'global',
+    `تعديل الإعدادات: سعر السعودي ${sarToYerRate} · عمولة النقاط ${pointCommissionPercent}%`,
+  ));
+  return { sarToYerRate, pointCommissionPercent, supportWhatsapp };
+}
+
+export async function getCurrentStaffRole(email?: string | null, emailVerified?: boolean): Promise<StaffRoleType | null> {
+  if (!email) return null;
+  const normalized = email.trim().toLowerCase();
+  if (isUserAdminEmail(normalized)) return 'super_admin';
+  if (!emailVerified) return null;
+  try {
+    const snap = await getDoc(doc(db, 'staff_roles', normalized));
+    if (!snap.exists()) return null;
+    const data = snap.data() as StaffMember;
+    return data.isActive ? data.role : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function adminFetchStaffMembers(): Promise<StaffMember[]> {
+  try {
+    const snap = await getDocs(query(collection(db, 'staff_roles'), limit(50)));
+    return snap.docs.map((d) => d.data() as StaffMember);
+  } catch {
+    return [];
+  }
+}
+
+export async function adminSaveStaffMember(input: {
+  email: string;
+  name: string;
+  role: StaffRoleType;
+  isActive: boolean;
+}): Promise<void> {
+  const email = input.email.trim().toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    throw new Error('أدخل بريداً إلكترونياً صحيحاً.');
+  }
+  const ref = doc(db, 'staff_roles', email);
+  const existing = await getDoc(ref);
+  await setDoc(ref, {
+    email,
+    name: input.name.trim().slice(0, 120) || email,
+    role: input.role,
+    isActive: input.isActive,
+    createdAt: existing.exists() ? existing.data().createdAt : serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+  await setDoc(doc(db, 'audit_logs', generateIdempotencyKey('audit')), auditPayload(
+    'staff_role_saved',
+    email,
+    `صلاحية موظف ${email}: ${input.role} (${input.isActive ? 'نشط' : 'معطل'})`,
+  ));
+}
+
+export async function adminDeleteStaffMember(email: string): Promise<void> {
+  const normalized = email.trim().toLowerCase();
+  await deleteDoc(doc(db, 'staff_roles', normalized));
+  await setDoc(doc(db, 'audit_logs', generateIdempotencyKey('audit')), auditPayload(
+    'staff_role_deleted',
+    normalized,
+    `حذف صلاحية الموظف ${normalized}`,
+  ));
+}
+
+export async function fetchVerifiedPoints(city?: string, activityType?: string): Promise<DirectoryEntry[]> {
+  try {
+    const snap = await getDocs(
+      query(
+        collection(db, 'directory'),
+        where('accountType', 'in', ['point', 'merchant', 'agent']),
+        limit(80),
+      ),
+    );
+    const seen = new Set<string>();
+    const results: DirectoryEntry[] = [];
+    for (const d of snap.docs) {
+      const entry = d.data() as DirectoryEntry;
+      if (entry.isBlocked) continue;
+      if (seen.has(entry.accountId)) continue;
+      if (city && city !== 'الكل' && entry.city !== city) continue;
+      if (activityType && activityType !== 'الكل' && entry.activityType !== activityType) continue;
+      seen.add(entry.accountId);
+      results.push(entry);
+    }
+    return results.sort((a, b) => (a.activityName || a.fullName).localeCompare(b.activityName || b.fullName, 'ar'));
+  } catch (error) {
+    console.warn('fetchVerifiedPoints error:', error);
+    return [];
+  }
+}
+
+export async function submitSupportTicket(params: {
+  account: Account;
+  subject: string;
+  message: string;
+  txRef?: string;
+}): Promise<string> {
+  const subject = params.subject.trim();
+  const message = params.message.trim();
+  if (subject.length < 2) throw new Error('أدخل عنوان التذكرة.');
+  if (message.length < 5) throw new Error('اشرح مشكلتك بوضوح (5 أحرف على الأقل).');
+  const ticketId = generateIdempotencyKey('tkt');
+  const ticketRef = generateTxRef('TKT');
+  const payload: Record<string, unknown> = {
+    ticketRef,
+    accountId: params.account.id,
+    ownerUid: params.account.ownerUid,
+    customerName: params.account.fullName,
+    customerCode: params.account.code,
+    subject: subject.slice(0, 150),
+    message: message.slice(0, 1000),
+    status: 'open',
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+  if (params.txRef && params.txRef.trim()) {
+    payload.txRef = params.txRef.trim().slice(0, 60);
+  }
+  await setDoc(doc(db, 'support_tickets', ticketId), payload);
+  return ticketRef;
+}
+
+export async function fetchMyTickets(accountId: string, ownerUid: string): Promise<SupportTicket[]> {
+  try {
+    const snap = await getDocs(
+      query(collection(db, 'support_tickets'), where('ownerUid', '==', ownerUid), limit(30)),
+    );
+    return snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as SupportTicket) }))
+      .filter((t) => t.accountId === accountId)
+      .sort((a, b) => (b.createdAt?.toMillis?.() || 0) - (a.createdAt?.toMillis?.() || 0));
+  } catch {
+    return [];
+  }
+}
+
+export async function adminReplyTicket(ticket: SupportTicket, reply: string, status: 'open' | 'resolved' = 'resolved'): Promise<void> {
+  if (!ticket.id) return;
+  const cleanReply = reply.trim();
+  if (cleanReply.length < 2) throw new Error('أدخل نص الرد أولاً.');
+  const batch = writeBatch(db);
+  batch.update(doc(db, 'support_tickets', ticket.id), {
+    adminReply: cleanReply.slice(0, 1000),
+    status,
+    updatedAt: serverTimestamp(),
+  });
+  batch.set(doc(db, 'notifications', generateIdempotencyKey('notif')), {
+    accountId: ticket.accountId,
+    ownerUid: ticket.ownerUid,
+    title: `رد الدعم على التذكرة ${ticket.ticketRef}`,
+    body: cleanReply.slice(0, 380),
+    kind: 'info',
+    isRead: false,
+    createdAt: serverTimestamp(),
+  });
+  batch.set(doc(db, 'audit_logs', generateIdempotencyKey('audit')), auditPayload(
+    'ticket_replied',
+    ticket.accountId,
+    `الرد على التذكرة ${ticket.ticketRef} (${status})`,
+  ));
+  await batch.commit();
+}
+
+export async function adminFetchDashboardSnapshot(role: StaffRoleType = 'super_admin'): Promise<{
   accounts: Account[];
   wallets: Record<string, Wallet>;
   orders: OrderRecord[];
   topupRequests: TopupRequest[];
+  tickets: SupportTicket[];
+  staffMembers: StaffMember[];
+  settings: AppSettings;
   auditLogs: { id: string; action: string; details: string; createdAt: Timestamp }[];
 }> {
-  const [accSnap, walSnap, ordSnap, topSnap, audSnap] = await Promise.all([
-    getDocs(query(collection(db, 'accounts'), limit(200))),
-    getDocs(query(collection(db, 'wallets'), limit(200))),
-    getDocs(query(collection(db, 'orders'), limit(100))),
-    getDocs(query(collection(db, 'topup_requests'), limit(100))),
-    getDocs(query(collection(db, 'audit_logs'), limit(80))),
+  const safeDocs = async <T,>(p: Promise<{ docs: { id: string; data: () => unknown }[] }>): Promise<{ id: string; data: () => T }[]> => {
+    try {
+      const s = await p;
+      return s.docs as { id: string; data: () => T }[];
+    } catch {
+      return [];
+    }
+  };
+
+  const [accDocs, walDocs, ordDocs, topDocs, audDocs, tktDocs, settings, staffMembers] = await Promise.all([
+    safeDocs<Account>(getDocs(query(collection(db, 'accounts'), limit(200)))),
+    safeDocs<Wallet>(getDocs(query(collection(db, 'wallets'), limit(200)))),
+    safeDocs<OrderRecord>(getDocs(query(collection(db, 'orders'), limit(100)))),
+    safeDocs<TopupRequest>(getDocs(query(collection(db, 'topup_requests'), limit(100)))),
+    safeDocs<{ action: string; details: string; createdAt: Timestamp }>(getDocs(query(collection(db, 'audit_logs'), limit(80)))),
+    role === 'accountant'
+      ? Promise.resolve([])
+      : safeDocs<SupportTicket>(getDocs(query(collection(db, 'support_tickets'), limit(80)))),
+    getAppSettings(),
+    role === 'super_admin' ? adminFetchStaffMembers() : Promise.resolve([]),
   ]);
 
-  const accounts = accSnap.docs.map((d) => d.data() as Account);
+  const accounts = accDocs.map((d) => d.data());
   const wallets: Record<string, Wallet> = {};
-  walSnap.docs.forEach((d) => {
-    wallets[d.id] = d.data() as Wallet;
+  walDocs.forEach((d) => {
+    wallets[d.id] = d.data();
   });
-  const orders = ordSnap.docs
-    .map((d) => ({ id: d.id, ...(d.data() as OrderRecord) }))
+  const orders = ordDocs
+    .map((d) => ({ id: d.id, ...d.data() }))
     .sort((a, b) => (b.createdAt?.toMillis?.() || 0) - (a.createdAt?.toMillis?.() || 0));
-  const topupRequests = topSnap.docs
-    .map((d) => ({ id: d.id, ...(d.data() as TopupRequest) }))
+  const topupRequests = topDocs
+    .map((d) => ({ id: d.id, ...d.data() }))
     .sort((a, b) => (b.createdAt?.toMillis?.() || 0) - (a.createdAt?.toMillis?.() || 0));
-  const auditLogs = audSnap.docs
-    .map((d) => ({ id: d.id, ...(d.data() as { action: string; details: string; createdAt: Timestamp }) }))
+  const tickets = tktDocs
+    .map((d) => ({ id: d.id, ...d.data() }))
+    .sort((a, b) => (b.createdAt?.toMillis?.() || 0) - (a.createdAt?.toMillis?.() || 0));
+  const auditLogs = audDocs
+    .map((d) => ({ id: d.id, ...d.data() }))
     .sort((a, b) => (b.createdAt?.toMillis?.() || 0) - (a.createdAt?.toMillis?.() || 0));
 
-  return { accounts, wallets, orders, topupRequests, auditLogs };
+  return { accounts, wallets, orders, topupRequests, tickets, staffMembers, settings, auditLogs };
 }
 
 export async function findShortCodeAccountByPhone(phone: string): Promise<Account | null> {

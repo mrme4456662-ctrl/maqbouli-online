@@ -1,52 +1,78 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import { collection, doc, limit, onSnapshot, query, where } from 'firebase/firestore';
 import {
+  Bell,
   ClipboardList,
   Grid2x2,
   Home,
   QrCode,
   User as UserIcon,
+  X,
 } from 'lucide-react';
 import { AccountScreen, NotificationsScreen } from './components/AccountScreen';
 import { AdminPanel } from './components/AdminPanel';
 import { AuthScreens, ForcePasswordChangeScreen } from './components/AuthScreens';
+import { BiometricLockScreen } from './components/BiometricLockScreen';
 import { BrandLogo } from './components/BrandLogo';
 import { CustomerHome } from './components/CustomerHome';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { OrdersScreen } from './components/OrdersScreen';
 import { PayAtPointScreen } from './components/PayAtPointScreen';
+import { ReceiptModal, type ReceiptPayload } from './components/ReceiptModal';
 import { ServicesScreen } from './components/ServicesScreen';
 import { StatementScreen } from './components/StatementScreen';
 import { TopupScreen } from './components/TopupScreen';
 import { TransferScreen } from './components/TransferScreen';
-import { isUserAdminEmail } from './lib/api';
+import {
+  DEFAULT_POINT_COMMISSION_PERCENT,
+  DEFAULT_SAR_TO_YER_RATE,
+  SUPPORT_WHATSAPP_PHONE,
+} from './data/catalog';
+import { getAppSettings, getCurrentStaffRole } from './lib/api';
+import { triggerDeviceNotification } from './lib/alerts';
+import { isBiometricLockEnabled } from './lib/biometric';
 import { auth, db, handleFirestoreError, OperationType, signOutUser, testConnection } from './lib/firebase';
 import type {
   Account,
   AppNotification,
+  AppSettings,
   CustomerScreen,
   LedgerEntry,
   OrderRecord,
   ServiceCategory,
+  StaffRoleType,
   Wallet,
 } from './types/app';
 
 function AlMaqbouliApp() {
   const [authReady, setAuthReady] = useState(false);
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [staffRole, setStaffRole] = useState<StaffRoleType | null>(null);
+  const [appSettings, setAppSettings] = useState<AppSettings>({
+    sarToYerRate: DEFAULT_SAR_TO_YER_RATE,
+    pointCommissionPercent: DEFAULT_POINT_COMMISSION_PERCENT,
+    supportWhatsapp: SUPPORT_WHATSAPP_PHONE,
+  });
+
   const [activeAccount, setActiveAccount] = useState<Account | null>(null);
   const [linkedAccount, setLinkedAccount] = useState<Account | null>(null);
+  const [appLocked, setAppLocked] = useState(false);
   const [wallet, setWallet] = useState<Wallet | null>(null);
   const [ledger, setLedger] = useState<LedgerEntry[]>([]);
   const [orders, setOrders] = useState<OrderRecord[]>([]);
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
+  const [liveToast, setLiveToast] = useState<{ title: string; body: string } | null>(null);
+  const [receiptPayload, setReceiptPayload] = useState<ReceiptPayload | null>(null);
 
   const [view, setView] = useState<'customer' | 'admin'>('customer');
   const [screen, setScreen] = useState<CustomerScreen>('home');
   const [selectedCategory, setSelectedCategory] = useState<ServiceCategory | null>(null);
   const [selectedServiceId, setSelectedServiceId] = useState<string | undefined>(undefined);
   const [openKycModal, setOpenKycModal] = useState(false);
+
+  const seenNotifIdsRef = useRef<Set<string>>(new Set());
+  const notifsInitializedRef = useRef(false);
 
   useEffect(() => {
     window.__MQB_BOOTED__ = true;
@@ -67,13 +93,17 @@ function AlMaqbouliApp() {
         setFirebaseUser(user);
         setAuthReady(true);
         if (!user) {
+          setStaffRole(null);
           setActiveAccount(null);
           setLinkedAccount(null);
+          setAppLocked(false);
           setWallet(null);
           setLedger([]);
           setOrders([]);
           setNotifications([]);
           setView('customer');
+          seenNotifIdsRef.current = new Set();
+          notifsInitializedRef.current = false;
         }
       },
       (err) => {
@@ -88,6 +118,21 @@ function AlMaqbouliApp() {
       unsub();
     };
   }, []);
+
+  // Load dynamic app settings & staff role whenever Firebase user changes
+  useEffect(() => {
+    if (!authReady || !firebaseUser) return;
+    let alive = true;
+    void getAppSettings().then((s) => {
+      if (alive) setAppSettings(s);
+    });
+    void getCurrentStaffRole(firebaseUser.email, firebaseUser.emailVerified).then((r) => {
+      if (alive) setStaffRole(r);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [authReady, firebaseUser]);
 
   // Watch own account document by uid
   const uid = firebaseUser?.uid;
@@ -119,6 +164,8 @@ function AlMaqbouliApp() {
   const accountId = activeAccount?.id;
   useEffect(() => {
     if (!authReady || !uid || !accountId) return;
+    seenNotifIdsRef.current = new Set();
+    notifsInitializedRef.current = false;
 
     const unsubWallet = onSnapshot(
       doc(db, 'wallets', accountId),
@@ -177,6 +224,22 @@ function AlMaqbouliApp() {
           .map((d) => ({ id: d.id, ...(d.data() as AppNotification) }))
           .filter((n) => n.accountId === accountId)
           .sort((a, b) => (b.createdAt?.toMillis?.() || 0) - (a.createdAt?.toMillis?.() || 0));
+
+        if (!notifsInitializedRef.current) {
+          items.forEach((n) => {
+            if (n.id) seenNotifIdsRef.current.add(n.id);
+          });
+          notifsInitializedRef.current = true;
+        } else {
+          const fresh = items.find((n) => n.id && !n.isRead && !seenNotifIdsRef.current.has(n.id));
+          items.forEach((n) => {
+            if (n.id) seenNotifIdsRef.current.add(n.id);
+          });
+          if (fresh) {
+            setLiveToast({ title: fresh.title, body: fresh.body });
+            triggerDeviceNotification(fresh.title, fresh.body);
+          }
+        }
         setNotifications(items);
       },
       (err) => {
@@ -196,17 +259,23 @@ function AlMaqbouliApp() {
     };
   }, [authReady, uid, accountId]);
 
-  const isAdmin = isUserAdminEmail(firebaseUser?.email);
+  useEffect(() => {
+    if (!liveToast) return;
+    const t = window.setTimeout(() => setLiveToast(null), 5000);
+    return () => window.clearTimeout(t);
+  }, [liveToast]);
+
+  const isAdmin = Boolean(staffRole);
   const unreadCount = notifications.filter((n) => !n.isRead).length;
 
   const handleLogout = async () => {
     setActiveAccount(null);
+    setAppLocked(false);
     setScreen('home');
     setView('customer');
     await signOutUser();
   };
 
-  // Loading state
   if (!authReady) {
     return (
       <div className="min-h-screen app-shell-bg flex items-center justify-center p-4">
@@ -218,21 +287,59 @@ function AlMaqbouliApp() {
     );
   }
 
-  // Phone-only centered shell (max-width 440px per Golden Reference)
   return (
     <div className="min-h-screen app-shell-bg flex justify-center">
       <div className="w-full max-w-[440px] min-h-screen phone-canvas-bg sm:border-x sm:border-[#ffd97d]/15 relative shadow-2xl overflow-x-hidden">
+        {/* Live Toast Banner */}
+        {liveToast && (
+          <div className="no-print fixed top-3 left-1/2 -translate-x-1/2 w-[calc(100%-24px)] max-w-[416px] z-50 rounded-2xl bg-[#112642] border border-[#ffd97d]/60 shadow-2xl p-3.5 flex items-start gap-3">
+            <div className="w-9 h-9 rounded-xl bg-[#ffd97d]/15 text-[#ffd97d] flex items-center justify-center shrink-0">
+              <Bell className="w-4 h-4" />
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setLiveToast(null);
+                setScreen('notifications');
+              }}
+              className="flex-1 text-right min-w-0"
+            >
+              <p className="text-xs font-bold text-[#ffd97d] truncate">{liveToast.title}</p>
+              <p className="text-[11px] text-white/90 line-clamp-2">{liveToast.body}</p>
+            </button>
+            <button
+              type="button"
+              aria-label="إغلاق"
+              onClick={() => setLiveToast(null)}
+              className="text-[#9AA8BC] hover:text-white"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
+
         {view === 'admin' && isAdmin ? (
-          <AdminPanel onBackToApp={() => setView('customer')} />
+          <AdminPanel
+            staffRole={staffRole || 'super_admin'}
+            onBackToApp={() => setView('customer')}
+          />
         ) : !activeAccount ? (
           <AuthScreens
             firebaseUser={firebaseUser}
             existingAccount={linkedAccount}
+            supportWhatsapp={appSettings.supportWhatsapp}
             onAuthenticated={(acc) => {
               setActiveAccount(acc);
+              setAppLocked(isBiometricLockEnabled(acc.id));
               setScreen('home');
             }}
             onOpenAdmin={() => setView('admin')}
+          />
+        ) : appLocked ? (
+          <BiometricLockScreen
+            account={activeAccount}
+            onUnlock={() => setAppLocked(false)}
+            onLogout={() => void handleLogout()}
           />
         ) : activeAccount.mustChangePassword ? (
           <ForcePasswordChangeScreen
@@ -266,12 +373,14 @@ function AlMaqbouliApp() {
                 wallet={wallet}
                 onBack={() => setScreen('home')}
                 onSuccess={() => {}}
+                onOpenReceipt={(p) => setReceiptPayload(p)}
               />
             )}
 
             {screen === 'topup' && (
               <TopupScreen
                 account={activeAccount}
+                appSettings={appSettings}
                 onBack={() => setScreen('home')}
               />
             )}
@@ -292,6 +401,7 @@ function AlMaqbouliApp() {
                 account={activeAccount}
                 wallet={wallet}
                 onSuccess={() => {}}
+                onOpenReceipt={(p) => setReceiptPayload(p)}
               />
             )}
 
@@ -300,10 +410,16 @@ function AlMaqbouliApp() {
                 account={activeAccount}
                 ledger={ledger}
                 onBack={() => setScreen('home')}
+                onOpenReceipt={(p) => setReceiptPayload(p)}
               />
             )}
 
-            {screen === 'orders' && <OrdersScreen orders={orders} />}
+            {screen === 'orders' && (
+              <OrdersScreen
+                orders={orders}
+                onOpenReceipt={(p) => setReceiptPayload(p)}
+              />
+            )}
 
             {screen === 'account' && (
               <AccountScreen
@@ -324,7 +440,7 @@ function AlMaqbouliApp() {
               />
             )}
 
-            {/* Fixed Bottom Bar: 5 Static Icons per Golden Reference */}
+            {/* Fixed Bottom Bar: 5 Static Icons */}
             <nav className="no-print fixed bottom-0 left-1/2 -translate-x-1/2 w-full max-w-[440px] z-40 bg-[#071222]/95 backdrop-blur-md border-t border-[#ffd97d]/20 grid grid-cols-5 h-[66px]">
               <button
                 type="button"
@@ -406,6 +522,11 @@ function AlMaqbouliApp() {
             </nav>
           </>
         )}
+
+        <ReceiptModal
+          payload={receiptPayload}
+          onClose={() => setReceiptPayload(null)}
+        />
       </div>
     </div>
   );

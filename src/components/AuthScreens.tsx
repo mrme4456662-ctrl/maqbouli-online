@@ -34,12 +34,13 @@ import {
   toWhatsAppUrl,
   verifySecret,
 } from '../lib/crypto';
-import { signInWithGoogle, signOutUser } from '../lib/firebase';
+import { signInDirectPhoneSession, signInWithGoogle, signOutUser } from '../lib/firebase';
 import type { Account, AccountType, IdType } from '../types/app';
 
 interface AuthScreensProps {
   firebaseUser: User | null;
   existingAccount: Account | null;
+  supportWhatsapp?: string;
   onAuthenticated: (account: Account) => void;
   onOpenAdmin: () => void;
 }
@@ -47,6 +48,7 @@ interface AuthScreensProps {
 export function AuthScreens({
   firebaseUser,
   existingAccount,
+  supportWhatsapp,
   onAuthenticated,
   onOpenAdmin,
 }: AuthScreensProps) {
@@ -85,6 +87,18 @@ export function AuthScreens({
       await signInWithGoogle();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'تعذر تسجيل الدخول بحساب Google.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDirectPhoneSignIn = async () => {
+    setError('');
+    setBusy(true);
+    try {
+      await signInDirectPhoneSession();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'تعذر بدء جلسة الدخول المباشر.');
     } finally {
       setBusy(false);
     }
@@ -233,6 +247,26 @@ export function AuthScreens({
               <Lock className="w-4 h-4" />
               <span>{busy ? 'جاري التحقق...' : 'المتابعة بحساب Google'}</span>
             </button>
+
+            <div className="relative flex items-center justify-center py-0.5">
+              <div className="w-full border-t border-white/10" />
+              <span className="px-3 text-[11px] text-[#9AA8BC] bg-[#0b1b30] shrink-0">أو</span>
+              <div className="w-full border-t border-white/10" />
+            </div>
+
+            <button
+              type="button"
+              disabled={busy}
+              onClick={handleDirectPhoneSignIn}
+              className="btn-outline-gold w-full flex items-center justify-center gap-2 text-[13px]"
+            >
+              <UserPlus className="w-4 h-4" />
+              <span>الدخول المباشر برقم الهاتف (بدون Google)</span>
+            </button>
+
+            <p className="text-[11px] text-[#9AA8BC]/85 leading-relaxed text-center">
+              حسابات الإدارة والموظفين تتطلب الدخول عبر Google الموثّق.
+            </p>
           </div>
         </div>
 
@@ -252,7 +286,7 @@ export function AuthScreens({
           <div>
             <p className="text-[15px] font-bold text-[#e6c36e] leading-tight">المقبولي أونلاين</p>
             <p className="text-[11px] text-[#9AA8BC] truncate max-w-[180px] ltr-num">
-              {firebaseUser.email}
+              {firebaseUser.isAnonymous ? 'جلسة هاتف مباشرة' : firebaseUser.email || 'جلسة موثقة'}
             </p>
           </div>
         </div>
@@ -382,7 +416,7 @@ export function AuthScreens({
           </p>
           <a
             href={toWhatsAppUrl(
-              SUPPORT_WHATSAPP_PHONE,
+              supportWhatsapp || SUPPORT_WHATSAPP_PHONE,
               `السلام عليكم، أحتاج مساعدة في استعادة كلمة المرور لحسابي في المقبولي أونلاين.\nالهاتف أو الكود: ${identifier || '—'}`,
             )}
             target="_blank"

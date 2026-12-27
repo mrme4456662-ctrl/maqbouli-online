@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   Eye,
   EyeOff,
+  Headphones,
   KeyRound,
   ListChecks,
   Lock,
@@ -12,22 +13,35 @@ import {
   PlusCircle,
   RefreshCw,
   Search,
+  Settings,
+  Trash2,
   Unlock,
   Users,
   XCircle,
 } from 'lucide-react';
 import { BrandLogo } from './BrandLogo';
-import { ACCOUNT_TYPE_LABELS, ACTIVITY_TYPES, YEMEN_CITIES } from '../data/catalog';
+import {
+  ACCOUNT_TYPE_LABELS,
+  ACTIVITY_TYPES,
+  DEFAULT_POINT_COMMISSION_PERCENT,
+  DEFAULT_SAR_TO_YER_RATE,
+  SUPPORT_WHATSAPP_PHONE,
+  YEMEN_CITIES,
+} from '../data/catalog';
 import {
   adminActivateAccount,
   adminApproveOrder,
   adminApproveTopupRequest,
   adminCreateQuickAccount,
+  adminDeleteStaffMember,
   adminDirectTopup,
   adminFetchDashboardSnapshot,
   adminRejectAndRefundOrder,
   adminRejectTopupRequest,
+  adminReplyTicket,
   adminRequestKycReupload,
+  adminSaveAppSettings,
+  adminSaveStaffMember,
   adminToggleAccountBlock,
   adminUnlockAccountPin,
   adminUpdateDailyLimit,
@@ -42,13 +56,32 @@ import {
   isSameDay,
   toWhatsAppUrl,
 } from '../lib/crypto';
-import type { Account, AccountType, OrderRecord, TopupRequest, Wallet } from '../types/app';
+import type {
+  Account,
+  AccountType,
+  OrderRecord,
+  StaffMember,
+  StaffRoleType,
+  SupportTicket,
+  TopupRequest,
+  Wallet,
+} from '../types/app';
+
+const STAFF_ROLE_LABELS: Record<StaffRoleType, string> = {
+  super_admin: 'مدير عام',
+  accountant: 'محاسب',
+  support: 'دعم فني',
+};
 
 interface AdminPanelProps {
+  staffRole?: StaffRoleType;
   onBackToApp: () => void;
 }
 
-export function AdminPanel({ onBackToApp }: AdminPanelProps) {
+export function AdminPanel({ staffRole = 'super_admin', onBackToApp }: AdminPanelProps) {
+  const isSuperAdmin = staffRole === 'super_admin';
+  const canApproveMoney = staffRole === 'super_admin' || staffRole === 'accountant';
+  const canManageSupport = staffRole === 'super_admin' || staffRole === 'support';
   const [unlocked, setUnlocked] = useState(false);
   const [needsSetup, setNeedsSetup] = useState(false);
   const [lockLoading, setLockLoading] = useState(true);
@@ -58,12 +91,21 @@ export function AdminPanel({ onBackToApp }: AdminPanelProps) {
   const [lockBusy, setLockBusy] = useState(false);
 
   // Dashboard state
-  const [tab, setTab] = useState<'orders' | 'accounts' | 'add'>('orders');
+  const [tab, setTab] = useState<'orders' | 'accounts' | 'add' | 'settings'>('orders');
   const [loading, setLoading] = useState(false);
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [wallets, setWallets] = useState<Record<string, Wallet>>({});
   const [orders, setOrders] = useState<OrderRecord[]>([]);
   const [topupRequests, setTopupRequests] = useState<TopupRequest[]>([]);
+  const [tickets, setTickets] = useState<SupportTicket[]>([]);
+  const [staffMembers, setStaffMembers] = useState<StaffMember[]>([]);
+  const [sarRateInput, setSarRateInput] = useState(String(DEFAULT_SAR_TO_YER_RATE));
+  const [commPercentInput, setCommPercentInput] = useState(String(DEFAULT_POINT_COMMISSION_PERCENT));
+  const [whatsappInput, setWhatsappInput] = useState(SUPPORT_WHATSAPP_PHONE);
+  const [staffEmail, setStaffEmail] = useState('');
+  const [staffName, setStaffName] = useState('');
+  const [staffRoleInput, setStaffRoleInput] = useState<StaffRoleType>('accountant');
+  const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
   const [feedback, setFeedback] = useState('');
   const [dashError, setDashError] = useState('');
 
@@ -115,11 +157,16 @@ export function AdminPanel({ onBackToApp }: AdminPanelProps) {
     setLoading(true);
     setDashError('');
     try {
-      const snap = await adminFetchDashboardSnapshot();
+      const snap = await adminFetchDashboardSnapshot(staffRole);
       setAccounts(snap.accounts);
       setWallets(snap.wallets);
       setOrders(snap.orders);
       setTopupRequests(snap.topupRequests);
+      setTickets(snap.tickets);
+      setStaffMembers(snap.staffMembers);
+      setSarRateInput(String(snap.settings.sarToYerRate));
+      setCommPercentInput(String(snap.settings.pointCommissionPercent));
+      setWhatsappInput(snap.settings.supportWhatsapp);
       if (selectedAcc) {
         const fresh = snap.accounts.find((a) => a.id === selectedAcc.id);
         if (fresh) setSelectedAcc(fresh);
@@ -129,7 +176,7 @@ export function AdminPanel({ onBackToApp }: AdminPanelProps) {
     } finally {
       setLoading(false);
     }
-  }, [selectedAcc]);
+  }, [selectedAcc, staffRole]);
 
   useEffect(() => {
     if (unlocked) void refreshDashboard();
@@ -555,7 +602,7 @@ export function AdminPanel({ onBackToApp }: AdminPanelProps) {
           <BrandLogo size="sm" />
           <div>
             <h1 className="text-[17px] font-bold text-[#e6c36e] leading-tight">لوحة الإدارة</h1>
-            <p className="text-[11px] text-[#9AA8BC]">المقبولي أونلاين</p>
+            <p className="text-[11px] text-[#ffd97d]">{STAFF_ROLE_LABELS[staffRole]}</p>
           </div>
         </div>
         <div className="flex items-center gap-1.5">
@@ -649,9 +696,16 @@ export function AdminPanel({ onBackToApp }: AdminPanelProps) {
                           <span className="ltr-num text-[#ffd97d]">{req.customerCode}</span> · {req.bankName}
                         </p>
                       </div>
-                      <span className="ltr-num text-[15px] font-bold text-[#22c55e]">
-                        {formatYER(req.amount)} YER
-                      </span>
+                      <div className="text-left shrink-0">
+                        <span className="ltr-num text-[15px] font-bold text-[#22c55e] block">
+                          {formatYER(req.amount)} YER
+                        </span>
+                        {req.currency === 'SAR' && req.originalAmount && (
+                          <span className="ltr-num text-[11px] text-[#ffd97d] block">
+                            {formatYER(req.originalAmount)} SAR × {req.exchangeRate || ''}
+                          </span>
+                        )}
+                      </div>
                     </div>
                     {req.referenceNo && (
                       <p className="text-xs text-[#9AA8BC]">
@@ -661,28 +715,30 @@ export function AdminPanel({ onBackToApp }: AdminPanelProps) {
                     {req.receiptData && (
                       <img src={req.receiptData} alt="إشعار التحويل" className="w-full h-36 object-cover rounded-xl border border-white/10" />
                     )}
-                    <div className="grid grid-cols-2 gap-2">
-                      <button
-                        type="button"
-                        disabled={actionBusy}
-                        onClick={() =>
-                          runAction(() => adminApproveTopupRequest(req), 'تم اعتماد التغذية وإضافة الرصيد.')
-                        }
-                        className="h-11 rounded-xl bg-[#22c55e] text-[#071222] text-xs font-bold flex items-center justify-center gap-1"
-                      >
-                        <CheckCircle2 className="w-4 h-4" />
-                        <span>اعتماد وإضافة</span>
-                      </button>
-                      <button
-                        type="button"
-                        disabled={actionBusy}
-                        onClick={() => runAction(() => adminRejectTopupRequest(req), 'تم رفض طلب التغذية.')}
-                        className="h-11 rounded-xl bg-[#ef4444]/15 border border-[#ef4444]/40 text-[#ef4444] text-xs font-bold flex items-center justify-center gap-1"
-                      >
-                        <XCircle className="w-4 h-4" />
-                        <span>رفض</span>
-                      </button>
-                    </div>
+                    {canApproveMoney && (
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          disabled={actionBusy}
+                          onClick={() =>
+                            runAction(() => adminApproveTopupRequest(req), 'تم اعتماد التغذية وإضافة الرصيد.')
+                          }
+                          className="h-11 rounded-xl bg-[#22c55e] text-[#071222] text-xs font-bold flex items-center justify-center gap-1"
+                        >
+                          <CheckCircle2 className="w-4 h-4" />
+                          <span>اعتماد وإضافة</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={actionBusy}
+                          onClick={() => runAction(() => adminRejectTopupRequest(req), 'تم رفض طلب التغذية.')}
+                          className="h-11 rounded-xl bg-[#ef4444]/15 border border-[#ef4444]/40 text-[#ef4444] text-xs font-bold flex items-center justify-center gap-1"
+                        >
+                          <XCircle className="w-4 h-4" />
+                          <span>رفض</span>
+                        </button>
+                      </div>
+                    )}
                   </div>
                 ))}
             </div>
@@ -951,22 +1007,231 @@ export function AdminPanel({ onBackToApp }: AdminPanelProps) {
         </div>
       )}
 
-      {/* Fixed Bottom 3 Admin Tabs */}
-      <nav className="fixed bottom-0 left-1/2 -translate-x-1/2 w-full max-w-[440px] z-40 bg-[#071222]/95 backdrop-blur-md border-t border-[#ffd97d]/20 grid grid-cols-3 h-[66px]">
+      {/* TAB 4: Settings, Staff RBAC & Support Tickets */}
+      {tab === 'settings' && (
+        <div className="space-y-4">
+          {/* App Settings */}
+          {canApproveMoney && (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void runAction(async () => {
+                  await adminSaveAppSettings({
+                    sarToYerRate: Number(sarRateInput),
+                    pointCommissionPercent: Number(commPercentInput),
+                    supportWhatsapp: whatsappInput,
+                  });
+                }, 'تم حفظ إعدادات النظام بنجاح.');
+              }}
+              className="card-surface p-4 space-y-3"
+            >
+              <div className="flex items-center gap-2 text-[#ffd97d]">
+                <Settings className="w-4 h-4" />
+                <h2 className="text-[14px] font-bold">إعدادات النظام</h2>
+              </div>
+              <div className="space-y-1">
+                <label className="text-xs text-[#9AA8BC] block">سعر صرف 1 ريال سعودي مقابل اليمني</label>
+                <input
+                  type="number"
+                  step="any"
+                  dir="ltr"
+                  value={sarRateInput}
+                  onChange={(e) => setSarRateInput(e.target.value)}
+                  className="input-navy ltr-num w-full px-3 text-sm"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="text-xs text-[#9AA8BC] block">نسبة عمولة النقاط عند الدفع (%)</label>
+                <input
+                  type="number"
+                  step="0.1"
+                  min="0"
+                  max="25"
+                  dir="ltr"
+                  value={commPercentInput}
+                  onChange={(e) => setCommPercentInput(e.target.value)}
+                  className="input-navy ltr-num w-full px-3 text-sm"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="text-xs text-[#9AA8BC] block">رقم واتساب الدعم الفني</label>
+                <input
+                  type="text"
+                  dir="ltr"
+                  value={whatsappInput}
+                  onChange={(e) => setWhatsappInput(e.target.value)}
+                  className="input-navy ltr-num w-full px-3 text-sm"
+                />
+              </div>
+              <button type="submit" disabled={actionBusy} className="btn-gold w-full">
+                حفظ الإعدادات
+              </button>
+            </form>
+          )}
+
+          {/* Staff Roles Management (Super Admin only) */}
+          {isSuperAdmin && (
+            <div className="card-surface p-4 space-y-3">
+              <div className="flex items-center gap-2 text-[#ffd97d]">
+                <Users className="w-4 h-4" />
+                <h2 className="text-[14px] font-bold">فريق الإدارة والصلاحيات (RBAC)</h2>
+              </div>
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void runAction(async () => {
+                    await adminSaveStaffMember({
+                      email: staffEmail,
+                      name: staffName,
+                      role: staffRoleInput,
+                      isActive: true,
+                    });
+                    setStaffEmail('');
+                    setStaffName('');
+                  }, 'تم حفظ صلاحية الموظف بنجاح.');
+                }}
+                className="space-y-2.5"
+              >
+                <input
+                  type="email"
+                  dir="ltr"
+                  required
+                  value={staffEmail}
+                  onChange={(e) => setStaffEmail(e.target.value)}
+                  placeholder="staff@gmail.com"
+                  className="input-navy ltr-num w-full px-3 text-xs"
+                />
+                <div className="grid grid-cols-2 gap-2">
+                  <input
+                    type="text"
+                    required
+                    value={staffName}
+                    onChange={(e) => setStaffName(e.target.value)}
+                    placeholder="اسم الموظف"
+                    className="input-navy w-full px-3 text-xs"
+                  />
+                  <select
+                    value={staffRoleInput}
+                    onChange={(e) => setStaffRoleInput(e.target.value as StaffRoleType)}
+                    className="input-navy w-full px-2.5 text-xs"
+                  >
+                    <option value="accountant" className="bg-[#071222]">محاسب</option>
+                    <option value="support" className="bg-[#071222]">دعم فني</option>
+                    <option value="super_admin" className="bg-[#071222]">مدير عام</option>
+                  </select>
+                </div>
+                <button type="submit" disabled={actionBusy} className="btn-outline-gold w-full h-11 text-xs">
+                  إضافة / تحديث موظف
+                </button>
+              </form>
+
+              {staffMembers.length > 0 && (
+                <div className="space-y-2 border-t border-white/10 pt-2.5">
+                  {staffMembers.map((m) => (
+                    <div key={m.email} className="flex items-center justify-between gap-2 bg-[#071222]/80 rounded-xl p-2.5 text-xs">
+                      <div className="min-w-0">
+                        <p className="font-bold text-white truncate">{m.name}</p>
+                        <p className="ltr-num text-[11px] text-[#9AA8BC] truncate">{m.email}</p>
+                        <span className="text-[10px] text-[#ffd97d] font-bold">
+                          {STAFF_ROLE_LABELS[m.role]} · {m.isActive ? 'نشط' : 'معطل'}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={actionBusy}
+                        aria-label="حذف"
+                        onClick={() => void runAction(() => adminDeleteStaffMember(m.email), 'تم حذف الموظف.')}
+                        className="w-8 h-8 rounded-lg bg-[#ef4444]/15 text-[#ef4444] flex items-center justify-center shrink-0"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Support Tickets */}
+          {canManageSupport && (
+            <div className="space-y-2.5">
+              <div className="flex items-center gap-2 text-[#e6c36e]">
+                <Headphones className="w-4 h-4" />
+                <h2 className="text-[14px] font-bold">تذاكر الدعم والاعتراضات ({tickets.filter((t) => t.status === 'open').length} مفتوحة)</h2>
+              </div>
+              {tickets.length === 0 ? (
+                <div className="card-surface-soft p-4 text-center text-xs text-[#9AA8BC]">
+                  لا توجد تذاكر دعم حالياً.
+                </div>
+              ) : (
+                tickets.map((t) => (
+                  <div key={t.id || t.ticketRef} className="card-surface p-3.5 space-y-2 text-xs">
+                    <div className="flex justify-between gap-2">
+                      <span className="font-bold text-white">{t.subject}</span>
+                      <span className={t.status === 'resolved' ? 'text-[#22c55e] font-bold' : 'text-[#f59e0b] font-bold'}>
+                        {t.status === 'resolved' ? 'تم الحل' : 'مفتوحة'}
+                      </span>
+                    </div>
+                    <p className="text-[#9AA8BC]">
+                      {t.customerName} · <span className="ltr-num text-[#ffd97d]">{t.customerCode}</span>
+                      {t.txRef ? ` · مرجع: ${t.txRef}` : ''}
+                    </p>
+                    <p className="text-white/90">{t.message}</p>
+                    {t.adminReply && (
+                      <p className="text-[#22c55e] bg-[#22c55e]/10 border border-[#22c55e]/30 rounded-lg p-2">
+                        الرد: {t.adminReply}
+                      </p>
+                    )}
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        value={replyDrafts[t.id || t.ticketRef] || ''}
+                        onChange={(e) =>
+                          setReplyDrafts((prev) => ({ ...prev, [t.id || t.ticketRef]: e.target.value }))
+                        }
+                        placeholder="اكتب رد الدعم للعميل..."
+                        className="input-navy flex-1 px-3 h-10 text-xs"
+                      />
+                      <button
+                        type="button"
+                        disabled={actionBusy}
+                        onClick={() => {
+                          const draft = replyDrafts[t.id || t.ticketRef] || '';
+                          void runAction(async () => {
+                            await adminReplyTicket(t, draft, 'resolved');
+                            setReplyDrafts((prev) => ({ ...prev, [t.id || t.ticketRef]: '' }));
+                          }, 'تم إرسال الرد وإشعار العميل.');
+                        }}
+                        className="px-3.5 h-10 rounded-xl bg-[#ffd97d] text-[#071222] font-bold shrink-0"
+                      >
+                        رد
+                      </button>
+                    </div>
+                    <p className="text-[10px] text-[#9AA8BC]/70">{formatDateTimeAr(t.createdAt)}</p>
+                  </div>
+                ))
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Fixed Bottom 4 Admin Tabs */}
+      <nav className="fixed bottom-0 left-1/2 -translate-x-1/2 w-full max-w-[440px] z-40 bg-[#071222]/95 backdrop-blur-md border-t border-[#ffd97d]/20 grid grid-cols-4 h-[66px]">
         <button
           type="button"
           onClick={() => setTab('orders')}
-          className={`flex flex-col items-center justify-center gap-1 text-[11px] font-bold ${
+          className={`flex flex-col items-center justify-center gap-1 text-[10px] font-bold ${
             tab === 'orders' ? 'text-[#ffd97d]' : 'text-[#9AA8BC]'
           }`}
         >
           <ListChecks className="w-5 h-5" />
-          <span>الطلبات الحية</span>
+          <span>الطلبات</span>
         </button>
         <button
           type="button"
           onClick={() => setTab('accounts')}
-          className={`flex flex-col items-center justify-center gap-1 text-[11px] font-bold ${
+          className={`flex flex-col items-center justify-center gap-1 text-[10px] font-bold ${
             tab === 'accounts' ? 'text-[#ffd97d]' : 'text-[#9AA8BC]'
           }`}
         >
@@ -976,12 +1241,22 @@ export function AdminPanel({ onBackToApp }: AdminPanelProps) {
         <button
           type="button"
           onClick={() => setTab('add')}
-          className={`flex flex-col items-center justify-center gap-1 text-[11px] font-bold ${
+          className={`flex flex-col items-center justify-center gap-1 text-[10px] font-bold ${
             tab === 'add' ? 'text-[#ffd97d]' : 'text-[#9AA8BC]'
           }`}
         >
           <PlusCircle className="w-5 h-5" />
-          <span>إضافة / نقطة</span>
+          <span>إضافة</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setTab('settings')}
+          className={`flex flex-col items-center justify-center gap-1 text-[10px] font-bold ${
+            tab === 'settings' ? 'text-[#ffd97d]' : 'text-[#9AA8BC]'
+          }`}
+        >
+          <Settings className="w-5 h-5" />
+          <span>الإعدادات</span>
         </button>
       </nav>
     </div>

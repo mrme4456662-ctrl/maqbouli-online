@@ -71,7 +71,9 @@
         "fullName": { "type": "string", "minLength": 2, "maxLength": 150 },
         "accountType": { "type": "string", "enum": ["user", "agent", "merchant", "point"] },
         "activityName": { "type": "string", "maxLength": 150 },
+        "activityType": { "type": "string", "maxLength": 60 },
         "city": { "type": "string", "maxLength": 80 },
+        "district": { "type": "string", "maxLength": 80 },
         "isBlocked": { "type": "boolean" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -79,7 +81,7 @@
     },
     "Wallet": {
       "title": "Wallet",
-      "description": "Account YER wallet balance and totals.",
+      "description": "Account YER wallet balance, totals, and point commission balances.",
       "type": "object",
       "properties": {
         "accountId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -88,6 +90,8 @@
         "balance": { "type": "number" },
         "totalTransfers": { "type": "number" },
         "totalPurchases": { "type": "number" },
+        "commissionBalance": { "type": "number" },
+        "commissionEarned": { "type": "number" },
         "lastTxKey": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -159,7 +163,7 @@
     },
     "TopupRequest": {
       "title": "TopupRequest",
-      "description": "Customer bank transfer top-up request awaiting admin approval.",
+      "description": "Customer bank transfer top-up request (YER or SAR) awaiting admin approval.",
       "type": "object",
       "properties": {
         "requestRef": { "type": "string", "maxLength": 50 },
@@ -167,8 +171,11 @@
         "ownerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "customerName": { "type": "string", "maxLength": 150 },
         "customerCode": { "type": "string", "maxLength": 20 },
-        "bankName": { "type": "string", "enum": ["الكريمي", "أم فلوس", "ون كاش", "حوالة"] },
+        "bankName": { "type": "string", "enum": ["الحساب اليمني", "الحساب السعودي", "الكريمي", "أم فلوس", "ون كاش", "حوالة"] },
         "amount": { "type": "number" },
+        "currency": { "type": "string", "enum": ["YER", "SAR"] },
+        "originalAmount": { "type": "number" },
+        "exchangeRate": { "type": "number" },
         "referenceNo": { "type": "string", "maxLength": 80 },
         "receiptData": { "type": "string", "maxLength": 260000 },
         "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
@@ -223,20 +230,69 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["actorUid", "actorEmail", "role", "action", "targetAccountId", "details", "createdAt"]
+    },
+    "AppSettings": {
+      "title": "AppSettings",
+      "description": "Global application settings managed by admin/accountant.",
+      "type": "object",
+      "properties": {
+        "sarToYerRate": { "type": "number" },
+        "pointCommissionPercent": { "type": "number" },
+        "supportWhatsapp": { "type": "string", "maxLength": 20 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["sarToYerRate", "pointCommissionPercent", "supportWhatsapp", "updatedAt"]
+    },
+    "StaffMember": {
+      "title": "StaffMember",
+      "description": "Multi-role staff permission document keyed by verified email.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "maxLength": 150 },
+        "name": { "type": "string", "maxLength": 120 },
+        "role": { "type": "string", "enum": ["super_admin", "accountant", "support"] },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["email", "name", "role", "isActive", "createdAt", "updatedAt"]
+    },
+    "SupportTicket": {
+      "title": "SupportTicket",
+      "description": "Customer support ticket or dispute report.",
+      "type": "object",
+      "properties": {
+        "ticketRef": { "type": "string", "maxLength": 50 },
+        "accountId": { "type": "string", "maxLength": 128 },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "customerName": { "type": "string", "maxLength": 150 },
+        "customerCode": { "type": "string", "maxLength": 20 },
+        "subject": { "type": "string", "maxLength": 150 },
+        "message": { "type": "string", "maxLength": 1000 },
+        "txRef": { "type": "string", "maxLength": 60 },
+        "status": { "type": "string", "enum": ["open", "resolved"] },
+        "adminReply": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ticketRef", "accountId", "ownerUid", "customerName", "customerCode", "subject", "message", "status", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
+    "/app_settings/{settingId}": { "schema": { "$ref": "#/entities/AppSettings" }, "description": "Global SAR rate, commission %, support WhatsApp" },
+    "/staff_roles/{staffEmail}": { "schema": { "$ref": "#/entities/StaffMember" }, "description": "Multi-role staff access control" },
     "/admins/{adminUid}": { "schema": { "$ref": "#/entities/AdminConfig" }, "description": "Admin lock screen credentials" },
     "/counters/{counterId}": { "schema": { "$ref": "#/entities/AccountCounter" }, "description": "MQB sequence counters" },
     "/accounts/{accountId}": { "schema": { "$ref": "#/entities/Account" }, "description": "Private accounts and KYC records" },
-    "/directory/{lookupKey}": { "schema": { "$ref": "#/entities/DirectoryEntry" }, "description": "Non-PII directory lookup index" },
-    "/wallets/{accountId}": { "schema": { "$ref": "#/entities/Wallet" }, "description": "YER wallets" },
+    "/directory/{lookupKey}": { "schema": { "$ref": "#/entities/DirectoryEntry" }, "description": "Non-PII directory lookup index and point locator" },
+    "/wallets/{accountId}": { "schema": { "$ref": "#/entities/Wallet" }, "description": "YER wallets and point commissions" },
     "/transactions/{idempotencyKey}": { "schema": { "$ref": "#/entities/Transaction" }, "description": "Atomic transactions keyed by idempotencyKey" },
     "/ledger_entries/{entryId}": { "schema": { "$ref": "#/entities/LedgerEntry" }, "description": "Double-entry ledger records" },
     "/orders/{orderId}": { "schema": { "$ref": "#/entities/Order" }, "description": "Service and package purchase orders" },
-    "/topup_requests/{requestId}": { "schema": { "$ref": "#/entities/TopupRequest" }, "description": "Bank transfer top-up requests" },
+    "/topup_requests/{requestId}": { "schema": { "$ref": "#/entities/TopupRequest" }, "description": "Bank transfer top-up requests (YER + SAR)" },
     "/short_pay_codes/{codeHash}": { "schema": { "$ref": "#/entities/ShortPayCode" }, "description": "Temporary 6-digit pay codes" },
     "/notifications/{notificationId}": { "schema": { "$ref": "#/entities/Notification" }, "description": "User notifications" },
+    "/support_tickets/{ticketId}": { "schema": { "$ref": "#/entities/SupportTicket" }, "description": "Customer support tickets and disputes" },
     "/audit_logs/{logId}": { "schema": { "$ref": "#/entities/AuditLog" }, "description": "Admin audit logs" }
   }
 }

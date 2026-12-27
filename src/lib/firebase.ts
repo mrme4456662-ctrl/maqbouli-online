@@ -1,5 +1,5 @@
 import { initializeApp } from 'firebase/app';
-import { getAuth, GoogleAuthProvider, signInWithPopup, signOut } from 'firebase/auth';
+import { getAuth, GoogleAuthProvider, signInAnonymously, signInWithPopup, signOut } from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
@@ -82,6 +82,20 @@ export async function signInWithGoogle() {
       code === 'auth/web-storage-unsupported'
     ) {
       throw new Error('تعذر فتح نافذة Google داخل التطبيق. يرجى تسجيل الدخول برقم الهاتف وكلمة المرور أو تفعيل النوافذ المنبثقة.');
+    }
+    throw error;
+  }
+}
+
+export async function signInDirectPhoneSession() {
+  try {
+    return await signInAnonymously(auth);
+  } catch (error) {
+    const code = (error as { code?: string })?.code || '';
+    if (code === 'auth/operation-not-allowed' || code === 'auth/admin-restricted-operation') {
+      throw new Error(
+        'الدخول المباشر بدون Google غير مفعّل بعد في Firebase (Authentication → Anonymous). فعّله من لوحة Firebase أو استخدم المتابعة بحساب Google.',
+      );
     }
     throw error;
   }

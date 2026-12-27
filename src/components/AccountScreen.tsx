@@ -1,24 +1,41 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   ArrowRight,
   Bell,
   CheckCircle2,
   FileUp,
+  Fingerprint,
+  Headphones,
   KeyRound,
   Lock,
   LogOut,
   Shield,
+  Volume2,
 } from 'lucide-react';
 import { BrandLogo } from './BrandLogo';
 import { ACCOUNT_TYPE_LABELS } from '../data/catalog';
 import {
   changeAccountPassword,
+  fetchMyTickets,
   markNotificationRead,
   resubmitKycDocs,
+  submitSupportTicket,
   updateAccountPin,
 } from '../lib/api';
+import {
+  getAlertPrefs,
+  requestSystemNotificationPermission,
+  saveAlertPrefs,
+  type AlertPrefs,
+} from '../lib/alerts';
+import {
+  disableBiometricLock,
+  enableBiometricLock,
+  isBiometricLockEnabled,
+  isPlatformBiometricSupported,
+} from '../lib/biometric';
 import { compressImageToDataUrl, formatDateTimeAr, formatYER } from '../lib/crypto';
-import type { Account, AppNotification, IdType, Wallet } from '../types/app';
+import type { Account, AppNotification, IdType, SupportTicket, Wallet } from '../types/app';
 
 interface AccountScreenProps {
   account: Account;
@@ -39,12 +56,23 @@ export function AccountScreen({
   onLogout,
   initialKycModal = false,
 }: AccountScreenProps) {
-  const [modal, setModal] = useState<'none' | 'password' | 'pin' | 'kyc'>(
+  const [modal, setModal] = useState<'none' | 'password' | 'pin' | 'kyc' | 'tickets' | 'alerts'>(
     initialKycModal ? 'kyc' : 'none',
   );
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState('');
   const [err, setErr] = useState('');
+
+  // Biometric & alert prefs
+  const [bioEnabled, setBioEnabled] = useState<boolean>(() => isBiometricLockEnabled(account.id));
+  const [bioSupported, setBioSupported] = useState(false);
+  const [alertPrefs, setAlertPrefs] = useState<AlertPrefs>(() => getAlertPrefs());
+
+  // Support tickets
+  const [tickets, setTickets] = useState<SupportTicket[]>([]);
+  const [ticketSubject, setTicketSubject] = useState('');
+  const [ticketTxRef, setTicketTxRef] = useState('');
+  const [ticketMessage, setTicketMessage] = useState('');
 
   // Password form
   const [oldPass, setOldPass] = useState('');
@@ -59,6 +87,65 @@ export function AccountScreen({
   const [idNumber, setIdNumber] = useState(account.idNumber || '');
   const [idFrontData, setIdFrontData] = useState(account.idFrontData || '');
   const [idBackData, setIdBackData] = useState(account.idBackData || '');
+
+  useEffect(() => {
+    void isPlatformBiometricSupported().then(setBioSupported);
+  }, []);
+
+  useEffect(() => {
+    if (modal !== 'tickets') return;
+    void fetchMyTickets(account.id, account.ownerUid).then(setTickets);
+  }, [modal, account.id, account.ownerUid]);
+
+  const handleToggleBio = async () => {
+    setErr('');
+    setMsg('');
+    if (bioEnabled) {
+      disableBiometricLock();
+      setBioEnabled(false);
+      setMsg('تم تعطيل قفل التطبيق.');
+      return;
+    }
+    setBusy(true);
+    try {
+      const mode = await enableBiometricLock(account.id, account.fullName);
+      setBioEnabled(true);
+      setMsg(
+        mode === 'webauthn'
+          ? 'تم تفعيل قفل البصمة السريع بنجاح.'
+          : 'تم تفعيل القفل السريع برمز PIN (هذا الجهاز لا يدعم البصمة المباشرة).',
+      );
+    } catch (error) {
+      setErr(error instanceof Error ? error.message : 'تعذر تفعيل القفل.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleTicketSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErr('');
+    setMsg('');
+    setBusy(true);
+    try {
+      const ref = await submitSupportTicket({
+        account,
+        subject: ticketSubject,
+        message: ticketMessage,
+        txRef: ticketTxRef,
+      });
+      setTicketSubject('');
+      setTicketTxRef('');
+      setTicketMessage('');
+      setMsg(`تم إرسال التذكرة بنجاح (${ref}).`);
+      const updated = await fetchMyTickets(account.id, account.ownerUid);
+      setTickets(updated);
+    } catch (error) {
+      setErr(error instanceof Error ? error.message : 'تعذر إرسال التذكرة.');
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const handlePasswordSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -218,6 +305,47 @@ export function AccountScreen({
           <Lock className="w-4 h-4" />
           <span>{account.hasPin ? 'تغيير PIN المحفظة' : 'تعيين PIN المحفظة'}</span>
         </button>
+
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => void handleToggleBio()}
+          className="btn-outline-gold w-full flex items-center justify-center gap-2"
+        >
+          <Fingerprint className="w-4 h-4" />
+          <span>
+            {bioEnabled
+              ? 'تعطيل قفل البصمة / القفل السريع'
+              : bioSupported
+                ? 'تفعيل قفل البصمة السريع'
+                : 'تفعيل القفل السريع برمز PIN'}
+          </span>
+        </button>
+
+        <div className="grid grid-cols-2 gap-2.5">
+          <button
+            type="button"
+            onClick={() => {
+              setErr('');
+              setModal('alerts');
+            }}
+            className="h-12 rounded-[14px] border border-[#ffd97d]/30 bg-[#112642] text-white text-xs font-bold flex items-center justify-center gap-1.5"
+          >
+            <Volume2 className="w-4 h-4 text-[#ffd97d]" />
+            <span>التنبيهات</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setErr('');
+              setModal('tickets');
+            }}
+            className="h-12 rounded-[14px] border border-[#ffd97d]/30 bg-[#112642] text-white text-xs font-bold flex items-center justify-center gap-1.5"
+          >
+            <Headphones className="w-4 h-4 text-[#ffd97d]" />
+            <span>تذاكر الدعم</span>
+          </button>
+        </div>
 
         {(account.kycStatus === 'rejected' || account.kycStatus === 'reupload') && (
           <button
@@ -410,6 +538,128 @@ export function AccountScreen({
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {/* Alerts Settings Modal */}
+      {modal === 'alerts' && (
+        <div className="fixed inset-0 z-50 bg-black/70 flex items-end sm:items-center justify-center p-0 sm:p-4">
+          <div className="w-full max-w-[440px] phone-canvas-bg border border-[#ffd97d]/30 rounded-t-[24px] sm:rounded-[20px] p-5 space-y-4 animate-sheet-up">
+            <h3 className="text-lg font-bold text-[#e6c36e]">إعدادات التنبيهات</h3>
+            <label className="flex items-center justify-between card-surface p-3.5 cursor-pointer">
+              <span className="text-sm text-white">صوت تنبيه العمليات</span>
+              <input
+                type="checkbox"
+                checked={alertPrefs.sound}
+                onChange={(e) => {
+                  const next = { ...alertPrefs, sound: e.target.checked };
+                  setAlertPrefs(next);
+                  saveAlertPrefs(next);
+                }}
+                className="w-5 h-5 accent-[#e6c36e]"
+              />
+            </label>
+            <label className="flex items-center justify-between card-surface p-3.5 cursor-pointer">
+              <span className="text-sm text-white">الاهتزاز عند وصول إشعار</span>
+              <input
+                type="checkbox"
+                checked={alertPrefs.vibrate}
+                onChange={(e) => {
+                  const next = { ...alertPrefs, vibrate: e.target.checked };
+                  setAlertPrefs(next);
+                  saveAlertPrefs(next);
+                }}
+                className="w-5 h-5 accent-[#e6c36e]"
+              />
+            </label>
+            <button
+              type="button"
+              onClick={async () => {
+                const enabled = await requestSystemNotificationPermission();
+                const next = { ...alertPrefs, push: enabled };
+                setAlertPrefs(next);
+                saveAlertPrefs(next);
+                setMsg(
+                  enabled
+                    ? 'تم تفعيل إشعارات الجهاز بنجاح.'
+                    : 'تعذر تفعيل إشعارات النظام حالياً؛ ستبقى التنبيهات المباشرة داخل التطبيق تعمل.',
+                );
+              }}
+              className="btn-outline-gold w-full"
+            >
+              تفعيل إشعارات الجهاز
+            </button>
+            <button type="button" onClick={() => setModal('none')} className="btn-gold w-full">
+              حفظ وإغلاق
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Support Tickets Modal */}
+      {modal === 'tickets' && (
+        <div className="fixed inset-0 z-50 bg-black/70 flex items-end sm:items-center justify-center p-0 sm:p-4">
+          <div className="w-full max-w-[440px] phone-canvas-bg border border-[#ffd97d]/30 rounded-t-[24px] sm:rounded-[20px] p-5 space-y-4 animate-sheet-up max-h-[90vh] overflow-y-auto">
+            <h3 className="text-lg font-bold text-[#e6c36e]">تذاكر الدعم والاعتراضات</h3>
+            <form onSubmit={handleTicketSubmit} className="space-y-2.5">
+              <input
+                type="text"
+                required
+                value={ticketSubject}
+                onChange={(e) => setTicketSubject(e.target.value)}
+                placeholder="عنوان المشكلة أو الاعتراض"
+                className="input-navy w-full px-3.5 text-sm"
+              />
+              <input
+                type="text"
+                dir="ltr"
+                value={ticketTxRef}
+                onChange={(e) => setTicketTxRef(e.target.value)}
+                placeholder="رقم مرجع العملية (اختياري)"
+                className="input-navy ltr-num w-full px-3.5 text-xs"
+              />
+              <textarea
+                rows={3}
+                required
+                value={ticketMessage}
+                onChange={(e) => setTicketMessage(e.target.value)}
+                placeholder="اكتب تفاصيل المشكلة..."
+                className="input-navy w-full px-3.5 py-2.5 text-sm h-auto"
+              />
+              {err && <p className="text-xs text-[#ef4444]">{err}</p>}
+              {msg && <p className="text-xs text-[#22c55e]">{msg}</p>}
+              <button type="submit" disabled={busy} className="btn-gold w-full">
+                {busy ? 'جاري الإرسال...' : 'إرسال التذكرة'}
+              </button>
+            </form>
+
+            {tickets.length > 0 && (
+              <div className="space-y-2 border-t border-white/10 pt-3">
+                <p className="text-xs font-bold text-[#ffd97d]">تذاكرك السابقة</p>
+                {tickets.map((t) => (
+                  <div key={t.id || t.ticketRef} className="card-surface p-3 space-y-1 text-xs">
+                    <div className="flex justify-between">
+                      <span className="font-bold text-white">{t.subject}</span>
+                      <span className={t.status === 'resolved' ? 'text-[#22c55e] font-bold' : 'text-[#f59e0b] font-bold'}>
+                        {t.status === 'resolved' ? 'تم الرد' : 'مفتوحة'}
+                      </span>
+                    </div>
+                    <p className="ltr-num text-[10px] text-[#ffd97d]">{t.ticketRef}</p>
+                    <p className="text-[#9AA8BC]">{t.message}</p>
+                    {t.adminReply && (
+                      <div className="mt-1.5 rounded-lg bg-[#22c55e]/10 border border-[#22c55e]/30 p-2 text-[#22c55e]">
+                        رد الإدارة: {t.adminReply}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <button type="button" onClick={() => setModal('none')} className="btn-outline-gold w-full">
+              إغلاق
+            </button>
+          </div>
         </div>
       )}
     </div>

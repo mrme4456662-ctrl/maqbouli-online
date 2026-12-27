@@ -51,8 +51,12 @@ export const YEMEN_CITIES = [
   'ريمة',
 ];
 
+export const DEFAULT_SAR_TO_YER_RATE = 140;
+export const DEFAULT_POINT_COMMISSION_PERCENT = 1.5;
+
 export interface BankAccountInfo {
   name: BankName;
+  currency: 'YER' | 'SAR';
   accountHolder: string;
   accountNumber: string;
   hint: string;
@@ -60,25 +64,43 @@ export interface BankAccountInfo {
 
 export const TOPUP_BANK_ACCOUNTS: BankAccountInfo[] = [
   {
+    name: 'الحساب اليمني',
+    currency: 'YER',
+    accountHolder: 'المقبولي أونلاين',
+    accountNumber: '3185254018',
+    hint: 'إيداع أو تحويل بالريال اليمني (YER)',
+  },
+  {
+    name: 'الحساب السعودي',
+    currency: 'SAR',
+    accountHolder: 'المقبولي أونلاين',
+    accountNumber: '3219539915',
+    hint: 'تحويل بالريال السعودي (SAR) ويُحوّل تلقائياً لليمني',
+  },
+  {
     name: 'الكريمي',
+    currency: 'YER',
     accountHolder: 'المقبولي أونلاين للخدمات المالية',
-    accountNumber: '3014589210',
+    accountNumber: '3185254018',
     hint: 'إيداع أو تحويل عبر تطبيق الكريمي جوال',
   },
   {
     name: 'أم فلوس',
+    currency: 'YER',
     accountHolder: 'المقبولي أونلاين',
     accountNumber: '774512890',
     hint: 'تحويل فوري عبر محفظة أم فلوس',
   },
   {
     name: 'ون كاش',
+    currency: 'YER',
     accountHolder: 'المقبولي أونلاين',
     accountNumber: '734512890',
     hint: 'تحويل مباشر عبر تطبيق ون كاش',
   },
   {
     name: 'حوالة',
+    currency: 'YER',
     accountHolder: 'محمد عبدالله المقبولي',
     accountNumber: '770123456',
     hint: 'حوالة باسم المستلم عبر الشبكات المحلية',

@@ -1,17 +1,20 @@
-import { useState } from 'react';
-import { ArrowRight, Check, CheckCircle2, Copy, FileUp } from 'lucide-react';
-import { TOPUP_BANK_ACCOUNTS } from '../data/catalog';
+import { useMemo, useState } from 'react';
+import { ArrowRight, ArrowLeftRight, Check, CheckCircle2, Copy, FileUp } from 'lucide-react';
+import { DEFAULT_SAR_TO_YER_RATE, TOPUP_BANK_ACCOUNTS } from '../data/catalog';
 import { submitTopupRequest } from '../lib/api';
 import { compressImageToDataUrl, formatYER } from '../lib/crypto';
-import type { Account, BankName } from '../types/app';
+import type { Account, AppSettings, BankName, CurrencyCode } from '../types/app';
 
 interface TopupScreenProps {
   account: Account;
+  appSettings?: AppSettings;
   onBack: () => void;
 }
 
-export function TopupScreen({ account, onBack }: TopupScreenProps) {
-  const [selectedBank, setSelectedBank] = useState<BankName>(TOPUP_BANK_ACCOUNTS[0].name);
+export function TopupScreen({ account, appSettings, onBack }: TopupScreenProps) {
+  const sarRate = Number(appSettings?.sarToYerRate || DEFAULT_SAR_TO_YER_RATE);
+  const [currency, setCurrency] = useState<CurrencyCode>('YER');
+  const [selectedBank, setSelectedBank] = useState<BankName>('الحساب اليمني');
   const [copiedBank, setCopiedBank] = useState<string>('');
   const [amountStr, setAmountStr] = useState('');
   const [referenceNo, setReferenceNo] = useState('');
@@ -19,6 +22,28 @@ export function TopupScreen({ account, onBack }: TopupScreenProps) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [doneRef, setDoneRef] = useState('');
+  const [doneYer, setDoneYer] = useState(0);
+
+  const rawAmount = Number(amountStr);
+  const convertedYer = useMemo(() => {
+    if (!Number.isFinite(rawAmount) || rawAmount <= 0) return 0;
+    return currency === 'SAR' ? Math.round(rawAmount * sarRate * 100) / 100 : Math.round(rawAmount * 100) / 100;
+  }, [rawAmount, currency, sarRate]);
+
+  const sortedBanks = useMemo(() => {
+    return [...TOPUP_BANK_ACCOUNTS].sort((a, b) => {
+      const aMatch = a.currency === currency ? 0 : 1;
+      const bMatch = b.currency === currency ? 0 : 1;
+      return aMatch - bMatch;
+    });
+  }, [currency]);
+
+  const handleCurrencyChange = (next: CurrencyCode) => {
+    setCurrency(next);
+    setSelectedBank(next === 'SAR' ? 'الحساب السعودي' : 'الحساب اليمني');
+    setAmountStr('');
+    setError('');
+  };
 
   const handleCopy = async (bankName: string, number: string) => {
     try {
@@ -44,8 +69,7 @@ export function TopupScreen({ account, onBack }: TopupScreenProps) {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
-    const amount = Number(amountStr);
-    if (!Number.isFinite(amount) || amount <= 0) {
+    if (!Number.isFinite(rawAmount) || rawAmount <= 0) {
       setError('أدخل المبلغ الذي قمت بتحويله بشكل صحيح.');
       return;
     }
@@ -54,10 +78,14 @@ export function TopupScreen({ account, onBack }: TopupScreenProps) {
       const ref = await submitTopupRequest({
         account,
         bankName: selectedBank,
-        amount,
+        amount: convertedYer,
+        currency,
+        originalAmount: currency === 'SAR' ? rawAmount : undefined,
+        exchangeRate: currency === 'SAR' ? sarRate : undefined,
         referenceNo,
         receiptData,
       });
+      setDoneYer(convertedYer);
       setDoneRef(ref);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'تعذر إرسال طلب التغذية.');
@@ -76,7 +104,18 @@ export function TopupScreen({ account, onBack }: TopupScreenProps) {
           <h2 className="text-[20px] font-bold text-white">تم إرسال طلب التغذية</h2>
           <p className="ltr-num text-[14px] text-[#ffd97d]">{doneRef}</p>
           <p className="text-[13px] text-[#9AA8BC] leading-relaxed">
-            طلب تغذية بمبلغ <span className="ltr-num text-white font-bold">{formatYER(Number(amountStr))} YER</span> عبر {selectedBank}.
+            {currency === 'SAR' ? (
+              <>
+                تحويل <span className="ltr-num text-white font-bold">{formatYER(rawAmount)} SAR</span>{' '}
+                (المعادل <span className="ltr-num text-[#ffd97d] font-bold">{formatYER(doneYer)} YER</span> بسعر{' '}
+                <span className="ltr-num text-white">{sarRate}</span>) عبر {selectedBank}.
+              </>
+            ) : (
+              <>
+                طلب تغذية بمبلغ <span className="ltr-num text-white font-bold">{formatYER(doneYer)} YER</span> عبر {selectedBank}.
+              </>
+            )}
+            <br />
             سيتم مراجعة طلبك وإضافة الرصيد خلال دقائق.
           </p>
         </div>
@@ -100,18 +139,57 @@ export function TopupScreen({ account, onBack }: TopupScreenProps) {
         </button>
         <div>
           <h1 className="text-[19px] font-bold text-[#e6c36e]">تغذية الرصيد</h1>
-          <p className="text-xs text-[#9AA8BC]">حوّل إلى أحد حسابات المقبولي ثم أرسل الإشعار</p>
+          <p className="text-xs text-[#9AA8BC]">حوّل إلى الحساب اليمني أو السعودي ثم أرسل الإشعار</p>
         </div>
       </div>
 
+      {/* Currency Switcher (YER / SAR) */}
+      <div className="grid grid-cols-2 gap-1.5 p-1.5 rounded-2xl bg-[#071222]/90 border border-white/10">
+        <button
+          type="button"
+          onClick={() => handleCurrencyChange('YER')}
+          className={`h-11 rounded-xl text-xs font-bold transition-colors ${
+            currency === 'YER' ? 'bg-[#e6c36e] text-[#071222]' : 'text-[#9AA8BC]'
+          }`}
+        >
+          ريال يمني (YER)
+        </button>
+        <button
+          type="button"
+          onClick={() => handleCurrencyChange('SAR')}
+          className={`h-11 rounded-xl text-xs font-bold transition-colors ${
+            currency === 'SAR' ? 'bg-[#e6c36e] text-[#071222]' : 'text-[#9AA8BC]'
+          }`}
+        >
+          ريال سعودي (SAR)
+        </button>
+      </div>
+
+      {/* SAR Exchange Rate Notice */}
+      {currency === 'SAR' && (
+        <div className="card-surface p-3.5 border-[#ffd97d]/40 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-[#ffd97d]">
+            <ArrowLeftRight className="w-4 h-4 shrink-0" />
+            <span className="text-xs font-bold">سعر الصرف المعتمد</span>
+          </div>
+          <span className="ltr-num text-xs font-bold text-white">
+            1 SAR = {sarRate} YER
+          </span>
+        </div>
+      )}
+
       {/* Bank Accounts */}
       <div className="space-y-2.5">
-        {TOPUP_BANK_ACCOUNTS.map((bank) => {
+        {sortedBanks.map((bank) => {
           const active = selectedBank === bank.name;
           return (
             <div
               key={bank.name}
-              onClick={() => setSelectedBank(bank.name)}
+              onClick={() => {
+                setSelectedBank(bank.name);
+                if (bank.currency === 'SAR' && currency !== 'SAR') setCurrency('SAR');
+                if (bank.currency === 'YER' && currency !== 'YER') setCurrency('YER');
+              }}
               role="button"
               tabIndex={0}
               onKeyDown={(e) => {
@@ -123,14 +201,19 @@ export function TopupScreen({ account, onBack }: TopupScreenProps) {
             >
               <div className="flex items-center justify-between gap-2">
                 <div className="min-w-0">
-                  <p className="text-[14px] font-bold text-[#ffd97d]">{bank.name}</p>
+                  <div className="flex items-center gap-2">
+                    <p className="text-[14px] font-bold text-[#ffd97d]">{bank.name}</p>
+                    <span className="text-[10px] font-bold text-[#071222] bg-[#ffd97d] px-1.5 py-0.5 rounded">
+                      {bank.currency}
+                    </span>
+                  </div>
                   <p className="text-[12px] text-[#9AA8BC] truncate">{bank.accountHolder}</p>
                 </div>
                 <button
                   type="button"
                   onClick={(e) => {
                     e.stopPropagation();
-                    handleCopy(bank.name, bank.accountNumber);
+                    void handleCopy(bank.name, bank.accountNumber);
                   }}
                   className="px-3 h-9 rounded-xl bg-[#112642] border border-[#ffd97d]/30 text-xs font-bold text-[#ffd97d] flex items-center gap-1.5 shrink-0"
                 >
@@ -148,7 +231,7 @@ export function TopupScreen({ account, onBack }: TopupScreenProps) {
                 </button>
               </div>
               <div className="mt-2 flex items-center justify-between">
-                <span className="ltr-num text-[15px] font-bold text-white">{bank.accountNumber}</span>
+                <span className="ltr-num text-[17px] font-bold text-white tracking-wider">{bank.accountNumber}</span>
                 <span className="text-[11px] text-[#9AA8BC]">{bank.hint}</span>
               </div>
             </div>
@@ -159,7 +242,9 @@ export function TopupScreen({ account, onBack }: TopupScreenProps) {
       {/* Submission form */}
       <form onSubmit={handleSubmit} className="card-surface p-4 space-y-3.5">
         <div className="space-y-1">
-          <label className="text-xs text-[#9AA8BC] block">المبلغ الذي حولته (ريال يمني)</label>
+          <label className="text-xs text-[#9AA8BC] block">
+            {currency === 'SAR' ? 'المبلغ الذي حولته (ريال سعودي SAR)' : 'المبلغ الذي حولته (ريال يمني YER)'}
+          </label>
           <input
             type="number"
             inputMode="decimal"
@@ -172,6 +257,14 @@ export function TopupScreen({ account, onBack }: TopupScreenProps) {
             placeholder="0.00"
             className="input-navy ltr-num w-full px-4 text-lg font-bold text-[#ffd97d]"
           />
+          {currency === 'SAR' && convertedYer > 0 && (
+            <div className="mt-2 rounded-xl bg-[#22c55e]/10 border border-[#22c55e]/35 px-3 py-2 flex items-center justify-between">
+              <span className="text-xs text-[#9AA8BC]">سيُضاف لمحفظتك</span>
+              <span className="ltr-num text-sm font-bold text-[#22c55e]">
+                {formatYER(convertedYer)} YER
+              </span>
+            </div>
+          )}
         </div>
 
         <div className="space-y-1">
@@ -191,7 +284,7 @@ export function TopupScreen({ account, onBack }: TopupScreenProps) {
             type="file"
             accept="image/*"
             className="hidden"
-            onChange={(e) => handleReceipt(e.target.files?.[0])}
+            onChange={(e) => void handleReceipt(e.target.files?.[0])}
           />
           {receiptData ? (
             <div className="space-y-2">

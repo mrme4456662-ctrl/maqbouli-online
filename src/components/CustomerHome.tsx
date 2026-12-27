@@ -7,8 +7,11 @@ import {
   Bell,
   CheckCircle2,
   Clock3,
+  Coins,
   Cpu,
   CreditCard,
+  Eye,
+  EyeOff,
   FileText,
   Gamepad2,
   Globe,
@@ -22,6 +25,7 @@ import {
 } from 'lucide-react';
 import { BrandLogo } from './BrandLogo';
 import { BALANCE_CARD_BG_URL, SERVICE_CATEGORIES } from '../data/catalog';
+import { settlePointCommissions } from '../lib/api';
 import { formatDateTimeAr, formatYER } from '../lib/crypto';
 import type { Account, CustomerScreen, LedgerEntry, ServiceCategory, Wallet } from '../types/app';
 
@@ -66,6 +70,63 @@ export function CustomerHome({
   onOpenKycReupload,
 }: CustomerHomeProps) {
   const [search, setSearch] = useState('');
+  const [hideBalance, setHideBalance] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('mqb_hide_balance') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [commBusy, setCommBusy] = useState(false);
+  const [commMsg, setCommMsg] = useState('');
+
+  const toggleHideBalance = () => {
+    setHideBalance((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem('mqb_hide_balance', next ? '1' : '0');
+      } catch {
+        // Ignore storage errors
+      }
+      return next;
+    });
+  };
+
+  const handleSettleCommission = async () => {
+    setCommBusy(true);
+    setCommMsg('');
+    try {
+      const res = await settlePointCommissions(account);
+      setCommMsg(`تم ترحيل ${formatYER(res.amount)} ريال إلى رصيدك الأساسي (${res.txRef}).`);
+    } catch (err) {
+      setCommMsg(err instanceof Error ? err.message : 'تعذر ترحيل العمولات.');
+    } finally {
+      setCommBusy(false);
+    }
+  };
+
+  const monthlyStats = useMemo(() => {
+    const now = new Date();
+    const curMonth = now.getMonth();
+    const curYear = now.getFullYear();
+    let totalIn = 0;
+    let totalOut = 0;
+    for (const e of ledger) {
+      const raw = e.createdAt as { toDate?: () => Date } | null;
+      const d = raw && typeof raw.toDate === 'function' ? raw.toDate() : null;
+      if (!d || d.getMonth() !== curMonth || d.getFullYear() !== curYear) continue;
+      if (e.side === 'credit') totalIn += Number(e.amount || 0);
+      else totalOut += Number(e.amount || 0);
+    }
+    const total = totalIn + totalOut;
+    const inPercent = total > 0 ? Math.round((totalIn / total) * 100) : 50;
+    return { totalIn, totalOut, inPercent, hasData: total > 0 };
+  }, [ledger]);
+
+  const isBusinessAccount =
+    account.accountType === 'point' || account.accountType === 'merchant' || account.accountType === 'agent';
+  const commBalance = Number(wallet?.commissionBalance || 0);
+  const commEarned = Number(wallet?.commissionEarned || 0);
 
   const searchResults = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -175,10 +236,20 @@ export function CustomerHome({
       >
         <div className="flex items-start justify-between">
           <div className="space-y-1">
-            <p className="text-[13px] text-[#9AA8BC]">رصيدك الحالي</p>
+            <div className="flex items-center gap-2">
+              <p className="text-[13px] text-[#9AA8BC]">رصيدك الحالي</p>
+              <button
+                type="button"
+                onClick={toggleHideBalance}
+                aria-label={hideBalance ? 'إظهار الرصيد' : 'إخفاء الرصيد'}
+                className="w-7 h-7 rounded-lg bg-white/10 text-[#ffd97d] flex items-center justify-center"
+              >
+                {hideBalance ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+              </button>
+            </div>
             <div className="flex items-baseline gap-2">
               <span className="ltr-num text-[32px] font-bold text-[#ffd97d] leading-none">
-                {formatYER(wallet?.balance || 0)}
+                {hideBalance ? '••••••' : formatYER(wallet?.balance || 0)}
               </span>
               <span className="text-[13px] text-[#e6c36e] font-medium">ريال يمني</span>
             </div>
@@ -213,6 +284,62 @@ export function CustomerHome({
           </button>
         </div>
       </div>
+
+      {/* Point / Merchant Commissions Card */}
+      {isBusinessAccount && (commBalance > 0 || commEarned > 0) && (
+        <div className="card-surface p-4 space-y-2.5 border-[#22c55e]/35">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-[#22c55e]">
+              <Coins className="w-4 h-4" />
+              <p className="text-[13px] font-bold">أرباح وعمولات النقطة</p>
+            </div>
+            <span className="ltr-num text-[14px] font-bold text-[#ffd97d]">
+              {hideBalance ? '••••' : formatYER(commBalance)} YER
+            </span>
+          </div>
+          <div className="flex items-center justify-between text-[11px] text-[#9AA8BC]">
+            <span>إجمالي العمولات المكتسبة</span>
+            <span className="ltr-num text-white">{hideBalance ? '••••' : formatYER(commEarned)} YER</span>
+          </div>
+          {commMsg && <p className="text-[11px] text-[#22c55e]">{commMsg}</p>}
+          {commBalance > 0 && (
+            <button
+              type="button"
+              disabled={commBusy}
+              onClick={() => void handleSettleCommission()}
+              className="w-full h-10 rounded-xl bg-[#22c55e]/15 border border-[#22c55e]/45 text-[#22c55e] text-xs font-bold"
+            >
+              {commBusy ? 'جاري الترحيل...' : 'ترحيل العمولات للرصيد الأساسي'}
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Monthly In/Out Analytics Mini-card */}
+      {monthlyStats.hasData && (
+        <div className="card-surface p-3.5 space-y-2">
+          <div className="flex items-center justify-between text-xs">
+            <span className="text-[#9AA8BC]">ملخص حركة هذا الشهر</span>
+            <span className="text-[#ffd97d] font-bold">
+              الوارد <span className="ltr-num">{monthlyStats.inPercent}%</span>
+            </span>
+          </div>
+          <div className="h-2 w-full rounded-full bg-[#ef4444]/35 overflow-hidden">
+            <div
+              className="h-full bg-[#22c55e] rounded-full transition-all"
+              style={{ width: `${monthlyStats.inPercent}%` }}
+            />
+          </div>
+          <div className="flex items-center justify-between text-[11px]">
+            <span className="text-[#22c55e] ltr-num font-bold">
+              +{hideBalance ? '••••' : formatYER(monthlyStats.totalIn)}
+            </span>
+            <span className="text-[#ef4444] ltr-num font-bold">
+              -{hideBalance ? '••••' : formatYER(monthlyStats.totalOut)}
+            </span>
+          </div>
+        </div>
+      )}
 
       {/* Search Bar */}
       <div className="relative">

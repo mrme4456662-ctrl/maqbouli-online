@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
-import { ArrowDownLeft, ArrowRight, ArrowUpRight, FileDown, Search } from 'lucide-react';
+import { ArrowDownLeft, ArrowRight, ArrowUpRight, FileDown, ReceiptText, Search } from 'lucide-react';
+import type { ReceiptPayload } from './ReceiptModal';
 import { formatDateKey, formatDateTimeAr, formatYER } from '../lib/crypto';
 import type { Account, LedgerEntry, TxType } from '../types/app';
 
@@ -25,9 +26,10 @@ interface StatementScreenProps {
   account: Account;
   ledger: LedgerEntry[];
   onBack: () => void;
+  onOpenReceipt?: (payload: ReceiptPayload) => void;
 }
 
-export function StatementScreen({ account, ledger, onBack }: StatementScreenProps) {
+export function StatementScreen({ account, ledger, onBack, onOpenReceipt }: StatementScreenProps) {
   const [filter, setFilter] = useState<'all' | TxType>('all');
   const [searchQuery, setSearchQuery] = useState('');
 
@@ -49,6 +51,16 @@ export function StatementScreen({ account, ledger, onBack }: StatementScreenProp
       );
     });
   }, [ledger, filter, searchQuery]);
+
+  const summary = useMemo(() => {
+    let totalIn = 0;
+    let totalOut = 0;
+    for (const e of filtered) {
+      if (e.side === 'credit') totalIn += Number(e.amount || 0);
+      else totalOut += Number(e.amount || 0);
+    }
+    return { totalIn, totalOut };
+  }, [filtered]);
 
   return (
     <div className="p-4 pb-24 space-y-4 print-area">
@@ -115,6 +127,19 @@ export function StatementScreen({ account, ledger, onBack }: StatementScreenProp
         />
       </div>
 
+      {filtered.length > 0 && (
+        <div className="grid grid-cols-2 gap-2 no-print">
+          <div className="card-surface p-3 flex items-center justify-between">
+            <span className="text-[11px] text-[#9AA8BC]">إجمالي الوارد</span>
+            <span className="ltr-num text-xs font-bold text-[#22c55e]">+{formatYER(summary.totalIn)}</span>
+          </div>
+          <div className="card-surface p-3 flex items-center justify-between">
+            <span className="text-[11px] text-[#9AA8BC]">إجمالي الصادر</span>
+            <span className="ltr-num text-xs font-bold text-[#ef4444]">-{formatYER(summary.totalOut)}</span>
+          </div>
+        </div>
+      )}
+
       {filtered.length === 0 ? (
         <div className="card-surface-soft p-6 text-center text-sm text-[#9AA8BC]">
           لا توجد عمليات مطابقة للبحث أو الفلتر المحدد.
@@ -126,7 +151,25 @@ export function StatementScreen({ account, ledger, onBack }: StatementScreenProp
             return (
               <div
                 key={entry.id || `${entry.idempotencyKey}_${idx}`}
-                className="card-surface p-3.5 space-y-2.5"
+                onClick={() => {
+                  if (!onOpenReceipt) return;
+                  onOpenReceipt({
+                    title: TX_LABELS[entry.txType] || entry.txType,
+                    ref: entry.txRef,
+                    amount: entry.amount,
+                    currency: 'YER',
+                    statusLabel: isCredit ? 'عملية واردة مكتملة' : 'عملية صادرة مكتملة',
+                    statusTone: isCredit ? 'success' : 'warning',
+                    date: entry.createdAt,
+                    rows: [
+                      { label: 'الحساب', value: `${account.fullName} (${account.code})` },
+                      { label: 'البيان', value: entry.note },
+                      { label: 'الرصيد قبل', value: `${formatYER(entry.balanceBefore)} YER`, ltr: true },
+                      { label: 'الرصيد بعد', value: `${formatYER(entry.balanceAfter)} YER`, ltr: true },
+                    ],
+                  });
+                }}
+                className="card-surface p-3.5 space-y-2.5 cursor-pointer hover:border-[#ffd97d]/40 transition-colors"
               >
                 <div className="flex items-start justify-between gap-2.5">
                   <div className="flex items-start gap-2.5 min-w-0">
@@ -147,13 +190,21 @@ export function StatementScreen({ account, ledger, onBack }: StatementScreenProp
                       </p>
                     </div>
                   </div>
-                  <span
-                    className={`ltr-num text-[14px] font-bold shrink-0 ${
-                      isCredit ? 'text-[#22c55e]' : 'text-[#ef4444]'
-                    }`}
-                  >
-                    {isCredit ? '+' : '-'}{formatYER(entry.amount)}
-                  </span>
+                  <div className="flex flex-col items-end gap-1 shrink-0">
+                    <span
+                      className={`ltr-num text-[14px] font-bold ${
+                        isCredit ? 'text-[#22c55e]' : 'text-[#ef4444]'
+                      }`}
+                    >
+                      {isCredit ? '+' : '-'}{formatYER(entry.amount)}
+                    </span>
+                    {onOpenReceipt && (
+                      <span className="no-print text-[10px] text-[#ffd97d] flex items-center gap-0.5">
+                        <ReceiptText className="w-3 h-3" />
+                        <span>إيصال</span>
+                      </span>
+                    )}
+                  </div>
                 </div>
 
                 <div className="border-t border-white/8 pt-2 flex items-center justify-between text-[11px] text-[#9AA8BC]">

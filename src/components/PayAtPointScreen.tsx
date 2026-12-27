@@ -5,14 +5,20 @@ import {
   Camera,
   CheckCircle2,
   KeyRound,
+  MapPin,
   QrCode,
+  ReceiptText,
   RefreshCw,
+  Search,
   StopCircle,
 } from 'lucide-react';
 import { PinPadModal } from './PinPadModal';
+import type { ReceiptPayload } from './ReceiptModal';
+import { ACCOUNT_TYPE_LABELS, ACTIVITY_TYPES, YEMEN_CITIES } from '../data/catalog';
 import {
   createShortPayCode,
   executeAtomicTransfer,
+  fetchVerifiedPoints,
   lookupDirectory,
   markShortPayCodeUsed,
 } from '../lib/api';
@@ -23,10 +29,11 @@ interface PayAtPointScreenProps {
   account: Account;
   wallet: Wallet | null;
   onSuccess: () => void;
+  onOpenReceipt?: (payload: ReceiptPayload) => void;
 }
 
-export function PayAtPointScreen({ account, wallet, onSuccess }: PayAtPointScreenProps) {
-  const [tab, setTab] = useState<'qr' | 'short_code'>('qr');
+export function PayAtPointScreen({ account, wallet, onSuccess, onOpenReceipt }: PayAtPointScreenProps) {
+  const [tab, setTab] = useState<'qr' | 'short_code' | 'locator'>('qr');
   const [scanning, setScanning] = useState(false);
   const [scanError, setScanError] = useState('');
   const [pointRecipient, setPointRecipient] = useState<DirectoryEntry | null>(null);
@@ -35,6 +42,8 @@ export function PayAtPointScreen({ account, wallet, onSuccess }: PayAtPointScree
   const [pinOpen, setPinOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [txRef, setTxRef] = useState('');
+  const [lastPaidAmount, setLastPaidAmount] = useState(0);
+  const [lastPointName, setLastPointName] = useState('');
 
   // Short code state
   const [shortCode, setShortCode] = useState('');
@@ -44,6 +53,13 @@ export function PayAtPointScreen({ account, wallet, onSuccess }: PayAtPointScree
   const [codeError, setCodeError] = useState('');
   const [verifyInput, setVerifyInput] = useState('');
   const [verifyMsg, setVerifyMsg] = useState('');
+
+  // Locator state
+  const [points, setPoints] = useState<DirectoryEntry[]>([]);
+  const [locatorLoading, setLocatorLoading] = useState(false);
+  const [cityFilter, setCityFilter] = useState('الكل');
+  const [activityFilter, setActivityFilter] = useState('الكل');
+  const [locatorQuery, setLocatorQuery] = useState('');
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -73,6 +89,22 @@ export function PayAtPointScreen({ account, wallet, onSuccess }: PayAtPointScree
     const id = window.setInterval(tick, 1000);
     return () => window.clearInterval(id);
   }, [expiresAt]);
+
+  useEffect(() => {
+    if (tab !== 'locator') return;
+    let alive = true;
+    setLocatorLoading(true);
+    fetchVerifiedPoints(cityFilter, activityFilter)
+      .then((list) => {
+        if (alive) setPoints(list);
+      })
+      .finally(() => {
+        if (alive) setLocatorLoading(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [tab, cityFilter, activityFilter]);
 
   const handleParsedQr = async (raw: string) => {
     setScanError('');
@@ -162,6 +194,8 @@ export function PayAtPointScreen({ account, wallet, onSuccess }: PayAtPointScree
         txType: 'point_pay',
       });
       setPinOpen(false);
+      setLastPaidAmount(amt);
+      setLastPointName(pointRecipient.activityName || pointRecipient.fullName);
       setTxRef(res.txRef);
       onSuccess();
     } catch (err) {
@@ -220,18 +254,16 @@ export function PayAtPointScreen({ account, wallet, onSuccess }: PayAtPointScree
         </p>
       </div>
 
-      {/* Mode switcher */}
-      <div className="grid grid-cols-2 gap-1.5 p-1.5 rounded-2xl bg-[#071222]/90 border border-white/10">
+      {/* Mode switcher (3 tabs) */}
+      <div className="grid grid-cols-3 gap-1.5 p-1.5 rounded-2xl bg-[#071222]/90 border border-white/10">
         <button
           type="button"
-          onClick={() => {
-            setTab('qr');
-          }}
-          className={`h-11 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-colors ${
+          onClick={() => setTab('qr')}
+          className={`h-11 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1 transition-colors ${
             tab === 'qr' ? 'bg-[#e6c36e] text-[#071222]' : 'text-[#9AA8BC]'
           }`}
         >
-          <QrCode className="w-4 h-4" />
+          <QrCode className="w-3.5 h-3.5" />
           <span>مسح QR</span>
         </button>
         <button
@@ -240,24 +272,62 @@ export function PayAtPointScreen({ account, wallet, onSuccess }: PayAtPointScree
             stopCamera();
             setTab('short_code');
           }}
-          className={`h-11 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-colors ${
+          className={`h-11 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1 transition-colors ${
             tab === 'short_code' ? 'bg-[#e6c36e] text-[#071222]' : 'text-[#9AA8BC]'
           }`}
         >
-          <KeyRound className="w-4 h-4" />
-          <span>كود قصير (6 أرقام)</span>
+          <KeyRound className="w-3.5 h-3.5" />
+          <span>كود قصير</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            stopCamera();
+            setTab('locator');
+          }}
+          className={`h-11 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1 transition-colors ${
+            tab === 'locator' ? 'bg-[#e6c36e] text-[#071222]' : 'text-[#9AA8BC]'
+          }`}
+        >
+          <MapPin className="w-3.5 h-3.5" />
+          <span>دليل النقاط</span>
         </button>
       </div>
 
       {tab === 'qr' ? (
         <div className="space-y-4">
           {txRef && (
-            <div className="card-surface p-4 border-[#22c55e]/45 flex items-center gap-3">
-              <CheckCircle2 className="w-6 h-6 text-[#22c55e] shrink-0" />
-              <div>
-                <p className="text-sm font-bold text-[#22c55e]">تم الدفع للنقطة بنجاح</p>
-                <p className="ltr-num text-xs text-white">{txRef}</p>
+            <div className="card-surface p-4 border-[#22c55e]/45 space-y-3">
+              <div className="flex items-center gap-3">
+                <CheckCircle2 className="w-6 h-6 text-[#22c55e] shrink-0" />
+                <div>
+                  <p className="text-sm font-bold text-[#22c55e]">تم الدفع للنقطة بنجاح</p>
+                  <p className="ltr-num text-xs text-white">{txRef}</p>
+                </div>
               </div>
+              {onOpenReceipt && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onOpenReceipt({
+                      title: 'إيصال دفع في نقطة',
+                      ref: txRef,
+                      amount: lastPaidAmount,
+                      currency: 'YER',
+                      statusLabel: 'تم السداد بنجاح',
+                      statusTone: 'success',
+                      rows: [
+                        { label: 'العميل', value: `${account.fullName} (${account.code})` },
+                        { label: 'نقطة الحساب', value: lastPointName || pointRecipient?.fullName || '—' },
+                      ],
+                    })
+                  }
+                  className="btn-outline-gold w-full h-10 text-xs flex items-center justify-center gap-1.5"
+                >
+                  <ReceiptText className="w-4 h-4" />
+                  <span>عرض ومشاركة الإيصال (PNG)</span>
+                </button>
+              )}
             </div>
           )}
 
@@ -345,7 +415,7 @@ export function PayAtPointScreen({ account, wallet, onSuccess }: PayAtPointScree
             <p className="ltr-num text-xs text-[#ffd97d]">{account.code}</p>
           </div>
         </div>
-      ) : (
+      ) : tab === 'short_code' ? (
         <div className="space-y-4">
           <div className="card-surface p-5 text-center space-y-4">
             <p className="text-sm text-[#9AA8BC] leading-relaxed">
@@ -406,6 +476,99 @@ export function PayAtPointScreen({ account, wallet, onSuccess }: PayAtPointScree
               {verifyMsg && <p className="text-xs text-[#22c55e]">{verifyMsg}</p>}
             </form>
           )}
+        </div>
+      ) : (
+        <div className="space-y-3">
+          <div className="card-surface p-3.5 space-y-2.5">
+            <div className="relative">
+              <Search className="w-4 h-4 text-[#9AA8BC] absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={locatorQuery}
+                onChange={(e) => setLocatorQuery(e.target.value)}
+                placeholder="ابحث باسم النقطة أو الكود أو المديرية..."
+                className="input-navy w-full pr-10 pl-3 text-xs"
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <select
+                value={cityFilter}
+                onChange={(e) => setCityFilter(e.target.value)}
+                className="input-navy w-full px-2.5 text-xs"
+              >
+                <option value="الكل" className="bg-[#071222]">كل المحافظات</option>
+                {YEMEN_CITIES.map((c) => (
+                  <option key={c} value={c} className="bg-[#071222]">{c}</option>
+                ))}
+              </select>
+              <select
+                value={activityFilter}
+                onChange={(e) => setActivityFilter(e.target.value)}
+                className="input-navy w-full px-2.5 text-xs"
+              >
+                <option value="الكل" className="bg-[#071222]">كل الأنشطة</option>
+                {ACTIVITY_TYPES.map((t) => (
+                  <option key={t} value={t} className="bg-[#071222]">{t}</option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          {locatorLoading ? (
+            <div className="card-surface-soft p-5 text-center text-xs text-[#ffd97d]">جاري تحميل دليل النقاط المعتمدة...</div>
+          ) : (() => {
+            const q = locatorQuery.trim().toLowerCase();
+            const list = points.filter((p) =>
+              !q ||
+              (p.activityName || '').toLowerCase().includes(q) ||
+              p.fullName.toLowerCase().includes(q) ||
+              p.code.toLowerCase().includes(q) ||
+              (p.district || '').toLowerCase().includes(q),
+            );
+            if (list.length === 0) {
+              return (
+                <div className="card-surface-soft p-5 text-center text-xs text-[#9AA8BC]">
+                  لا توجد نقاط معتمدة مطابقة للبحث حالياً.
+                </div>
+              );
+            }
+            return (
+              <div className="space-y-2">
+                {list.map((p) => (
+                  <div key={p.accountId} className="card-surface p-3.5 flex items-center justify-between gap-2.5">
+                    <div className="min-w-0 space-y-0.5">
+                      <p className="text-[14px] font-bold text-white truncate">
+                        {p.activityName || p.fullName}
+                      </p>
+                      <p className="text-[11px] text-[#9AA8BC]">
+                        {ACCOUNT_TYPE_LABELS[p.accountType]}
+                        {p.activityType ? ` · ${p.activityType}` : ''}
+                      </p>
+                      <p className="text-[11px] text-[#ffd97d]/90">
+                        <span className="ltr-num">{p.code}</span>
+                        {p.city ? ` · ${p.city}` : ''}
+                        {p.district ? ` - ${p.district}` : ''}
+                      </p>
+                    </div>
+                    {p.accountId !== account.id && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPointRecipient(p);
+                          setTxRef('');
+                          setScanError('');
+                          setTab('qr');
+                        }}
+                        className="px-3.5 h-9 rounded-xl bg-[#ffd97d] text-[#071222] text-xs font-bold shrink-0"
+                      >
+                        ادفع الآن
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            );
+          })()}
         </div>
       )}
 

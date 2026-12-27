@@ -6,7 +6,15 @@ export type IdType = 'national_id' | 'passport' | 'license' | '';
 export type TxType = 'transfer' | 'topup' | 'purchase' | 'commission' | 'refund' | 'point_pay';
 export type OrderStatus = 'pending' | 'completed' | 'failed' | 'rejected';
 export type TopupStatus = 'pending' | 'approved' | 'rejected';
-export type BankName = 'الكريمي' | 'أم فلوس' | 'ون كاش' | 'حوالة';
+export type BankName =
+  | 'الحساب اليمني'
+  | 'الحساب السعودي'
+  | 'الكريمي'
+  | 'أم فلوس'
+  | 'ون كاش'
+  | 'حوالة';
+export type CurrencyCode = 'YER' | 'SAR';
+export type StaffRoleType = 'super_admin' | 'accountant' | 'support';
 
 export interface Account {
   id: string;
@@ -45,8 +53,10 @@ export interface DirectoryEntry {
   code: string;
   fullName: string;
   accountType: AccountType;
+  activityType?: string;
   activityName?: string;
   city?: string;
+  district?: string;
   isBlocked: boolean;
   updatedAt: Timestamp;
 }
@@ -58,6 +68,8 @@ export interface Wallet {
   balance: number;
   totalTransfers: number;
   totalPurchases: number;
+  commissionBalance?: number;
+  commissionEarned?: number;
   lastTxKey?: string;
   updatedAt: Timestamp;
 }
@@ -122,6 +134,9 @@ export interface TopupRequest {
   customerCode: string;
   bankName: BankName;
   amount: number;
+  currency?: CurrencyCode;
+  originalAmount?: number;
+  exchangeRate?: number;
   referenceNo?: string;
   receiptData?: string;
   status: TopupStatus;
@@ -170,6 +185,45 @@ export interface AdminConfig {
   lockedUntil: number;
   createdAt: Timestamp;
   updatedAt: Timestamp;
+}
+
+export interface AppSettings {
+  sarToYerRate: number;
+  pointCommissionPercent: number;
+  supportWhatsapp: string;
+  updatedAt?: Timestamp;
+}
+
+export interface StaffMember {
+  email: string;
+  name: string;
+  role: StaffRoleType;
+  isActive: boolean;
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+
+export interface SupportTicket {
+  id?: string;
+  ticketRef: string;
+  accountId: string;
+  ownerUid: string;
+  customerName: string;
+  customerCode: string;
+  subject: string;
+  message: string;
+  txRef?: string;
+  status: 'open' | 'resolved';
+  adminReply?: string;
+  createdAt: Timestamp;
+  updatedAt: Timestamp;
+}
+
+export interface SavedBeneficiary {
+  code: string;
+  fullName: string;
+  accountType: AccountType;
+  activityName?: string;
 }
 
 export type CustomerScreen =

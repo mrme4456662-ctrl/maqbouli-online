@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import { CheckCircle2, Clock3, X, XCircle } from 'lucide-react';
+import { CheckCircle2, Clock3, ReceiptText, X, XCircle } from 'lucide-react';
+import type { ReceiptPayload } from './ReceiptModal';
 import { formatDateTimeAr, formatYER } from '../lib/crypto';
 import type { OrderRecord, OrderStatus } from '../types/app';
 
@@ -12,9 +13,10 @@ const STATUS_META: Record<OrderStatus, { label: string; color: string; bg: strin
 
 interface OrdersScreenProps {
   orders: OrderRecord[];
+  onOpenReceipt?: (payload: ReceiptPayload) => void;
 }
 
-export function OrdersScreen({ orders }: OrdersScreenProps) {
+export function OrdersScreen({ orders, onOpenReceipt }: OrdersScreenProps) {
   const [selected, setSelected] = useState<OrderRecord | null>(null);
 
   return (
@@ -127,6 +129,39 @@ export function OrdersScreen({ orders }: OrdersScreenProps) {
                 </p>
               )}
             </div>
+
+            {onOpenReceipt && (
+              <button
+                type="button"
+                onClick={() =>
+                  onOpenReceipt({
+                    title: `إيصال طلب - ${selected.serviceName}`,
+                    ref: selected.orderRef,
+                    amount: selected.amount,
+                    currency: 'YER',
+                    statusLabel: STATUS_META[selected.status]?.label || selected.status,
+                    statusTone:
+                      selected.status === 'completed'
+                        ? 'success'
+                        : selected.status === 'pending'
+                          ? 'warning'
+                          : 'danger',
+                    date: selected.createdAt,
+                    rows: [
+                      { label: 'القسم', value: selected.category },
+                      { label: 'الخدمة', value: selected.serviceName },
+                      { label: 'الباقة', value: selected.packageName },
+                      { label: 'المستهدف', value: selected.target, ltr: true },
+                      { label: 'طريقة الدفع', value: selected.paymentMethod === 'wallet' ? 'رصيد المحفظة' : 'واتساب' },
+                    ],
+                  })
+                }
+                className="btn-outline-gold w-full flex items-center justify-center gap-2"
+              >
+                <ReceiptText className="w-4 h-4" />
+                <span>عرض وتحميل الإيصال (PNG)</span>
+              </button>
+            )}
 
             <button type="button" onClick={() => setSelected(null)} className="btn-gold w-full">
               إغلاق

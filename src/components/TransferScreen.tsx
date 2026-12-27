@@ -1,25 +1,39 @@
 import { useEffect, useState } from 'react';
 import {
   ArrowRight,
+  Bookmark,
   CheckCircle2,
   MessageCircle,
+  ReceiptText,
   Search,
   UserCheck,
+  X,
 } from 'lucide-react';
 import { PinPadModal } from './PinPadModal';
+import type { ReceiptPayload } from './ReceiptModal';
 import { ACCOUNT_TYPE_LABELS } from '../data/catalog';
 import { executeAtomicTransfer, lookupDirectory } from '../lib/api';
 import { formatYER, generateIdempotencyKey, toWhatsAppUrl } from '../lib/crypto';
-import type { Account, DirectoryEntry, Wallet } from '../types/app';
+import type { Account, DirectoryEntry, SavedBeneficiary, Wallet } from '../types/app';
 
 interface TransferScreenProps {
   account: Account;
   wallet: Wallet | null;
   onBack: () => void;
   onSuccess: () => void;
+  onOpenReceipt?: (payload: ReceiptPayload) => void;
 }
 
-export function TransferScreen({ account, wallet, onBack, onSuccess }: TransferScreenProps) {
+export function TransferScreen({ account, wallet, onBack, onSuccess, onOpenReceipt }: TransferScreenProps) {
+  const storageKey = `mqb_beneficiaries_${account.id}`;
+  const [savedList, setSavedList] = useState<SavedBeneficiary[]>(() => {
+    try {
+      const raw = window.localStorage.getItem(storageKey);
+      return raw ? (JSON.parse(raw) as SavedBeneficiary[]) : [];
+    } catch {
+      return [];
+    }
+  });
   const [targetInput, setTargetInput] = useState('');
   const [recipient, setRecipient] = useState<DirectoryEntry | null>(null);
   const [lookupBusy, setLookupBusy] = useState(false);
@@ -34,6 +48,29 @@ export function TransferScreen({ account, wallet, onBack, onSuccess }: TransferS
   const [receipt, setReceipt] = useState<{ txRef: string; amount: number; balanceAfter: number } | null>(null);
 
   const amount = Number(amountStr);
+
+  const persistBeneficiary = (entry: DirectoryEntry) => {
+    const next: SavedBeneficiary[] = [
+      { code: entry.code, fullName: entry.activityName || entry.fullName, accountType: entry.accountType },
+      ...savedList.filter((b) => b.code !== entry.code),
+    ].slice(0, 8);
+    setSavedList(next);
+    try {
+      window.localStorage.setItem(storageKey, JSON.stringify(next));
+    } catch {
+      // Ignore storage quota errors
+    }
+  };
+
+  const removeBeneficiary = (code: string) => {
+    const next = savedList.filter((b) => b.code !== code);
+    setSavedList(next);
+    try {
+      window.localStorage.setItem(storageKey, JSON.stringify(next));
+    } catch {
+      // Ignore
+    }
+  };
 
   useEffect(() => {
     const trimmed = targetInput.trim();
@@ -95,6 +132,7 @@ export function TransferScreen({ account, wallet, onBack, onSuccess }: TransferS
         txType: 'transfer',
       });
       setPinOpen(false);
+      persistBeneficiary(recipient);
       setReceipt({ txRef: res.txRef, amount, balanceAfter: res.balanceAfter });
       setStep('receipt');
       onSuccess();
@@ -141,11 +179,38 @@ export function TransferScreen({ account, wallet, onBack, onSuccess }: TransferS
           </div>
         </div>
 
+        {onOpenReceipt && (
+          <button
+            type="button"
+            onClick={() =>
+              onOpenReceipt({
+                title: 'إيصال تحويل مالي',
+                ref: receipt.txRef,
+                amount: receipt.amount,
+                currency: 'YER',
+                statusLabel: 'تحويل مكتمل بنجاح',
+                statusTone: 'success',
+                rows: [
+                  { label: 'المرسل', value: `${account.fullName} (${account.code})` },
+                  { label: 'المستلم', value: recipient.fullName },
+                  { label: 'كود المستلم', value: recipient.code, ltr: true },
+                  { label: 'العمولة', value: '0.00 YER', ltr: true },
+                  { label: 'رصيدك بعد العملية', value: `${formatYER(receipt.balanceAfter)} YER`, ltr: true },
+                ],
+              })
+            }
+            className="btn-gold w-full flex items-center justify-center gap-2"
+          >
+            <ReceiptText className="w-5 h-5" />
+            <span>عرض وتحميل الإيصال (PNG)</span>
+          </button>
+        )}
+
         <a
           href={toWhatsAppUrl('', receiptText)}
           target="_blank"
           rel="noreferrer"
-          className="btn-gold w-full flex items-center justify-center gap-2"
+          className="btn-outline-gold w-full flex items-center justify-center gap-2"
         >
           <MessageCircle className="w-5 h-5" />
           <span>مشاركة الإيصال عبر واتساب</span>
@@ -195,6 +260,40 @@ export function TransferScreen({ account, wallet, onBack, onSuccess }: TransferS
 
       {step === 'form' ? (
         <form onSubmit={handleContinue} className="card-surface p-5 space-y-4">
+          {savedList.length > 0 && (
+            <div className="space-y-1.5">
+              <div className="flex items-center gap-1.5 text-xs text-[#ffd97d] font-bold">
+                <Bookmark className="w-3.5 h-3.5" />
+                <span>المستفيدون المحفوظون</span>
+              </div>
+              <div className="flex gap-2 overflow-x-auto no-scrollbar pb-1">
+                {savedList.map((b) => (
+                  <div
+                    key={b.code}
+                    className="flex items-center gap-1.5 bg-[#071222] border border-[#ffd97d]/25 rounded-xl px-2.5 py-1.5 shrink-0"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setTargetInput(b.code)}
+                      className="text-right"
+                    >
+                      <p className="text-[11px] font-bold text-white leading-tight">{b.fullName.slice(0, 14)}</p>
+                      <p className="ltr-num text-[10px] text-[#ffd97d]">{b.code}</p>
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="حذف"
+                      onClick={() => removeBeneficiary(b.code)}
+                      className="text-[#9AA8BC] hover:text-[#ef4444]"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
           <div className="space-y-1.5">
             <label className="text-[13px] text-[#9AA8BC] block">رقم الحساب أو الهاتف (MQB-XXXXX / 77...)</label>
             <div className="relative">
@@ -212,14 +311,24 @@ export function TransferScreen({ account, wallet, onBack, onSuccess }: TransferS
             {lookupBusy && <p className="text-xs text-[#ffd97d]">جاري البحث عن المستقبل...</p>}
             {lookupError && <p className="text-xs text-[#ef4444]">{lookupError}</p>}
             {recipient && (
-              <div className="rounded-xl border border-[#22c55e]/40 bg-[#22c55e]/10 p-3 flex items-center gap-2.5">
-                <UserCheck className="w-5 h-5 text-[#22c55e] shrink-0" />
-                <div className="min-w-0">
-                  <p className="text-[14px] font-bold text-white truncate">{recipient.fullName}</p>
-                  <p className="text-[11px] text-[#9AA8BC]">
-                    <span className="ltr-num text-[#22c55e]">{recipient.code}</span> · {ACCOUNT_TYPE_LABELS[recipient.accountType]}
-                  </p>
+              <div className="rounded-xl border border-[#22c55e]/40 bg-[#22c55e]/10 p-3 flex items-center justify-between gap-2.5">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <UserCheck className="w-5 h-5 text-[#22c55e] shrink-0" />
+                  <div className="min-w-0">
+                    <p className="text-[14px] font-bold text-white truncate">{recipient.fullName}</p>
+                    <p className="text-[11px] text-[#9AA8BC]">
+                      <span className="ltr-num text-[#22c55e]">{recipient.code}</span> · {ACCOUNT_TYPE_LABELS[recipient.accountType]}
+                    </p>
+                  </div>
                 </div>
+                <button
+                  type="button"
+                  onClick={() => persistBeneficiary(recipient)}
+                  aria-label="حفظ المستفيد"
+                  className="text-[#ffd97d] hover:text-white shrink-0"
+                >
+                  <Bookmark className="w-4 h-4" />
+                </button>
               </div>
             )}
           </div>
