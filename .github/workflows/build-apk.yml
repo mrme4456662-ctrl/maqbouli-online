@@ -53,6 +53,8 @@ jobs:
         run: npm run lint
 
       - name: Build web assets
+        env:
+          NODE_ENV: production
         run: npm run build
 
       - name: Ensure Android platform exists
@@ -64,7 +66,9 @@ jobs:
           echo "sdk.dir=$SDK_ROOT" > android/local.properties
 
       - name: Sync Capacitor Android project
-        run: npx cap sync android
+        run: |
+          rm -rf android/app/src/main/assets/public
+          npx cap sync android
 
       - name: Set unique versionCode and ensure camera permission
         run: |

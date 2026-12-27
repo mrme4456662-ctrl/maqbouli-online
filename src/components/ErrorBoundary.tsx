@@ -32,6 +32,11 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
             <p className="text-sm text-[#9AA8BC] leading-relaxed">
               حدث خطأ تقني مؤقت. يرجى إعادة تحميل الصفحة للمتابعة بأمان.
             </p>
+            {this.state.message && (
+              <p className="text-[11px] text-[#ef4444] bg-[#ef4444]/10 border border-[#ef4444]/30 rounded-xl px-3 py-2 ltr-num break-words">
+                {this.state.message.slice(0, 220)}
+              </p>
+            )}
             <button
               type="button"
               onClick={() => window.location.reload()}
