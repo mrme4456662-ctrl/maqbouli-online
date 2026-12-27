@@ -1,0 +1,20 @@
+{
+  "name": "المقبولي أونلاين",
+  "short_name": "المقبولي",
+  "description": "محفظة إلكترونية ونظام سداد وشبكة نقاط حساب في اليمن",
+  "lang": "ar",
+  "dir": "rtl",
+  "start_url": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#071222",
+  "theme_color": "#071222",
+  "icons": [
+    {
+      "src": "/src/assets/images/almaqbouli_emblem_1798382615751.jpg",
+      "sizes": "512x512",
+      "type": "image/jpeg",
+      "purpose": "any maskable"
+    }
+  ]
+}

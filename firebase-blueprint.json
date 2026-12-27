@@ -1,0 +1,242 @@
+{
+  "entities": {
+    "AdminConfig": {
+      "title": "AdminConfig",
+      "description": "Administrator lock screen credentials and lockout state.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "maxLength": 150 },
+        "passcodeHash": { "type": "string", "maxLength": 200 },
+        "failedAttempts": { "type": "number" },
+        "lockedUntil": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["email", "passcodeHash", "failedAttempts", "lockedUntil", "createdAt", "updatedAt"]
+    },
+    "AccountCounter": {
+      "title": "AccountCounter",
+      "description": "Sequential counter for generating MQB-XXXXX account codes.",
+      "type": "object",
+      "properties": {
+        "nextNumber": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["nextNumber", "updatedAt"]
+    },
+    "Account": {
+      "title": "Account",
+      "description": "Private customer, agent, merchant, or point account profile and security credentials.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "code": { "type": "string", "maxLength": 20, "pattern": "^MQB-[0-9]{5,8}$" },
+        "fullName": { "type": "string", "minLength": 2, "maxLength": 150 },
+        "phone": { "type": "string", "maxLength": 15, "pattern": "^(77|73|71|70)[0-9]{7}$" },
+        "passwordHash": { "type": "string", "maxLength": 200 },
+        "mustChangePassword": { "type": "boolean" },
+        "hasPin": { "type": "boolean" },
+        "pinHash": { "type": "string", "maxLength": 200 },
+        "pinFailedAttempts": { "type": "number" },
+        "pinLockedUntil": { "type": "number" },
+        "accountType": { "type": "string", "enum": ["user", "agent", "merchant", "point"] },
+        "kycStatus": { "type": "string", "enum": ["pending", "approved", "rejected", "reupload"] },
+        "kycRejectReason": { "type": "string", "maxLength": 300 },
+        "idType": { "type": "string", "enum": ["national_id", "passport", "license", ""] },
+        "idNumber": { "type": "string", "maxLength": 50 },
+        "idFrontData": { "type": "string", "maxLength": 260000 },
+        "idBackData": { "type": "string", "maxLength": 260000 },
+        "activationCodeHash": { "type": "string", "maxLength": 200 },
+        "isBlocked": { "type": "boolean" },
+        "activityType": { "type": "string", "maxLength": 60 },
+        "activityName": { "type": "string", "maxLength": 150 },
+        "address": { "type": "string", "maxLength": 250 },
+        "city": { "type": "string", "maxLength": 80 },
+        "district": { "type": "string", "maxLength": 80 },
+        "dailyTransferLimit": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerUid", "code", "fullName", "phone", "passwordHash", "mustChangePassword", "hasPin", "pinHash", "pinFailedAttempts", "pinLockedUntil", "accountType", "kycStatus", "isBlocked", "dailyTransferLimit", "createdAt", "updatedAt"]
+    },
+    "DirectoryEntry": {
+      "title": "DirectoryEntry",
+      "description": "Public non-PII account lookup entry indexed by MQB code or phone for transfer confirmation.",
+      "type": "object",
+      "properties": {
+        "accountId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "code": { "type": "string", "maxLength": 20, "pattern": "^MQB-[0-9]{5,8}$" },
+        "fullName": { "type": "string", "minLength": 2, "maxLength": 150 },
+        "accountType": { "type": "string", "enum": ["user", "agent", "merchant", "point"] },
+        "activityName": { "type": "string", "maxLength": 150 },
+        "city": { "type": "string", "maxLength": 80 },
+        "isBlocked": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["accountId", "ownerUid", "code", "fullName", "accountType", "isBlocked", "updatedAt"]
+    },
+    "Wallet": {
+      "title": "Wallet",
+      "description": "Account YER wallet balance and totals.",
+      "type": "object",
+      "properties": {
+        "accountId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "currency": { "type": "string", "enum": ["YER"] },
+        "balance": { "type": "number" },
+        "totalTransfers": { "type": "number" },
+        "totalPurchases": { "type": "number" },
+        "lastTxKey": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["accountId", "ownerUid", "currency", "balance", "totalTransfers", "totalPurchases", "updatedAt"]
+    },
+    "Transaction": {
+      "title": "Transaction",
+      "description": "Atomic financial transaction keyed by idempotency key.",
+      "type": "object",
+      "properties": {
+        "txRef": { "type": "string", "maxLength": 50 },
+        "idempotencyKey": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "txType": { "type": "string", "enum": ["transfer", "topup", "purchase", "commission", "refund", "point_pay"] },
+        "fromAccountId": { "type": "string", "maxLength": 128 },
+        "toAccountId": { "type": "string", "maxLength": 128 },
+        "fromOwnerUid": { "type": "string", "maxLength": 128 },
+        "toOwnerUid": { "type": "string", "maxLength": 128 },
+        "participants": { "type": "array" },
+        "amount": { "type": "number" },
+        "fee": { "type": "number" },
+        "status": { "type": "string", "enum": ["completed", "pending", "rejected"] },
+        "note": { "type": "string", "maxLength": 300 },
+        "fromName": { "type": "string", "maxLength": 150 },
+        "toName": { "type": "string", "maxLength": 150 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["txRef", "idempotencyKey", "txType", "fromAccountId", "toAccountId", "fromOwnerUid", "toOwnerUid", "participants", "amount", "fee", "status", "note", "fromName", "toName", "createdAt"]
+    },
+    "LedgerEntry": {
+      "title": "LedgerEntry",
+      "description": "Immutable double-entry ledger line for statement reporting.",
+      "type": "object",
+      "properties": {
+        "txRef": { "type": "string", "maxLength": 50 },
+        "idempotencyKey": { "type": "string", "maxLength": 128 },
+        "accountId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "txType": { "type": "string", "enum": ["transfer", "topup", "purchase", "commission", "refund", "point_pay"] },
+        "side": { "type": "string", "enum": ["debit", "credit"] },
+        "amount": { "type": "number" },
+        "balanceBefore": { "type": "number" },
+        "balanceAfter": { "type": "number" },
+        "note": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["txRef", "idempotencyKey", "accountId", "ownerUid", "txType", "side", "amount", "balanceBefore", "balanceAfter", "note", "createdAt"]
+    },
+    "Order": {
+      "title": "Order",
+      "description": "Customer service or package purchase order.",
+      "type": "object",
+      "properties": {
+        "orderRef": { "type": "string", "maxLength": 50 },
+        "accountId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "customerName": { "type": "string", "maxLength": 150 },
+        "idempotencyKey": { "type": "string", "maxLength": 128 },
+        "paymentMethod": { "type": "string", "enum": ["wallet", "whatsapp"] },
+        "category": { "type": "string", "maxLength": 80 },
+        "serviceName": { "type": "string", "maxLength": 120 },
+        "packageName": { "type": "string", "maxLength": 120 },
+        "target": { "type": "string", "maxLength": 120 },
+        "amount": { "type": "number" },
+        "status": { "type": "string", "enum": ["pending", "completed", "failed", "rejected"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["orderRef", "accountId", "ownerUid", "customerName", "idempotencyKey", "paymentMethod", "category", "serviceName", "packageName", "target", "amount", "status", "createdAt", "updatedAt"]
+    },
+    "TopupRequest": {
+      "title": "TopupRequest",
+      "description": "Customer bank transfer top-up request awaiting admin approval.",
+      "type": "object",
+      "properties": {
+        "requestRef": { "type": "string", "maxLength": 50 },
+        "accountId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "customerName": { "type": "string", "maxLength": 150 },
+        "customerCode": { "type": "string", "maxLength": 20 },
+        "bankName": { "type": "string", "enum": ["الكريمي", "أم فلوس", "ون كاش", "حوالة"] },
+        "amount": { "type": "number" },
+        "referenceNo": { "type": "string", "maxLength": 80 },
+        "receiptData": { "type": "string", "maxLength": 260000 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["requestRef", "accountId", "ownerUid", "customerName", "customerCode", "bankName", "amount", "status", "createdAt", "updatedAt"]
+    },
+    "ShortPayCode": {
+      "title": "ShortPayCode",
+      "description": "Hashed 6-digit temporary point-of-sale payment code valid for 2 minutes.",
+      "type": "object",
+      "properties": {
+        "accountId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "customerName": { "type": "string", "maxLength": 150 },
+        "customerCode": { "type": "string", "maxLength": 20 },
+        "codeHash": { "type": "string", "maxLength": 128 },
+        "expiresAt": { "type": "number" },
+        "usedAt": { "type": "number" },
+        "attempts": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["accountId", "ownerUid", "customerName", "customerCode", "codeHash", "expiresAt", "usedAt", "attempts", "createdAt"]
+    },
+    "Notification": {
+      "title": "Notification",
+      "description": "In-app notification delivered to an account owner.",
+      "type": "object",
+      "properties": {
+        "accountId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "maxLength": 150 },
+        "body": { "type": "string", "maxLength": 400 },
+        "kind": { "type": "string", "enum": ["info", "success", "warning", "danger"] },
+        "isRead": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["accountId", "ownerUid", "title", "body", "kind", "isRead", "createdAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable administrative audit log entry.",
+      "type": "object",
+      "properties": {
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "actorEmail": { "type": "string", "maxLength": 150 },
+        "role": { "type": "string", "maxLength": 30 },
+        "action": { "type": "string", "maxLength": 80 },
+        "targetAccountId": { "type": "string", "maxLength": 128 },
+        "details": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["actorUid", "actorEmail", "role", "action", "targetAccountId", "details", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/admins/{adminUid}": { "schema": { "$ref": "#/entities/AdminConfig" }, "description": "Admin lock screen credentials" },
+    "/counters/{counterId}": { "schema": { "$ref": "#/entities/AccountCounter" }, "description": "MQB sequence counters" },
+    "/accounts/{accountId}": { "schema": { "$ref": "#/entities/Account" }, "description": "Private accounts and KYC records" },
+    "/directory/{lookupKey}": { "schema": { "$ref": "#/entities/DirectoryEntry" }, "description": "Non-PII directory lookup index" },
+    "/wallets/{accountId}": { "schema": { "$ref": "#/entities/Wallet" }, "description": "YER wallets" },
+    "/transactions/{idempotencyKey}": { "schema": { "$ref": "#/entities/Transaction" }, "description": "Atomic transactions keyed by idempotencyKey" },
+    "/ledger_entries/{entryId}": { "schema": { "$ref": "#/entities/LedgerEntry" }, "description": "Double-entry ledger records" },
+    "/orders/{orderId}": { "schema": { "$ref": "#/entities/Order" }, "description": "Service and package purchase orders" },
+    "/topup_requests/{requestId}": { "schema": { "$ref": "#/entities/TopupRequest" }, "description": "Bank transfer top-up requests" },
+    "/short_pay_codes/{codeHash}": { "schema": { "$ref": "#/entities/ShortPayCode" }, "description": "Temporary 6-digit pay codes" },
+    "/notifications/{notificationId}": { "schema": { "$ref": "#/entities/Notification" }, "description": "User notifications" },
+    "/audit_logs/{logId}": { "schema": { "$ref": "#/entities/AuditLog" }, "description": "Admin audit logs" }
+  }
+}

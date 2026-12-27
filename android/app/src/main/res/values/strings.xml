@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">المقبولي أونلاين</string>
+    <string name="title_activity_main">المقبولي أونلاين</string>
+    <string name="package_name">com.almaqbouli.online</string>
+    <string name="custom_url_scheme">com.almaqbouli.online</string>
+</resources>

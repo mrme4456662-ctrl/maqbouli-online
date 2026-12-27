@@ -1,0 +1,13 @@
+{
+  "appId": "com.almaqbouli.online",
+  "appName": "المقبولي أونلاين",
+  "webDir": "dist",
+  "server": {
+    "androidScheme": "https",
+    "cleartext": false
+  },
+  "android": {
+    "backgroundColor": "#071222",
+    "allowMixedContent": false
+  }
+}

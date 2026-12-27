@@ -1,0 +1,6 @@
+{
+  "name": "المقبولي أونلاين",
+  "description": "محفظة إلكترونية ونظام سداد وشبكة نقاط حساب في اليمن مع لوحة تحكم متكاملة للهاتف.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
