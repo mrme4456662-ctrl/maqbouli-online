@@ -161,11 +161,12 @@ service cloud.firestore {
 
     function isValidWallet(data) {
       return data.keys().hasAll(['accountId', 'ownerUid', 'currency', 'balance', 'totalTransfers', 'totalPurchases', 'updatedAt'])
-        && data.keys().hasOnly(['accountId', 'ownerUid', 'currency', 'balance', 'totalTransfers', 'totalPurchases', 'commissionBalance', 'commissionEarned', 'lastTxKey', 'updatedAt'])
+        && data.keys().hasOnly(['accountId', 'ownerUid', 'currency', 'balance', 'sarBalance', 'totalTransfers', 'totalPurchases', 'commissionBalance', 'commissionEarned', 'lastTxKey', 'updatedAt'])
         && isValidId(data.accountId)
         && isValidId(data.ownerUid)
         && data.currency == 'YER'
         && data.balance is number && data.balance >= 0
+        && (!('sarBalance' in data) || (data.sarBalance is number && data.sarBalance >= 0))
         && data.totalTransfers is number && data.totalTransfers >= 0
         && data.totalPurchases is number && data.totalPurchases >= 0
         && (!('commissionBalance' in data) || (data.commissionBalance is number && data.commissionBalance >= 0))
@@ -182,12 +183,12 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'txRef', 'idempotencyKey', 'txType', 'fromAccountId', 'toAccountId',
-          'fromOwnerUid', 'toOwnerUid', 'participants', 'amount', 'fee',
+          'fromOwnerUid', 'toOwnerUid', 'participants', 'amount', 'fee', 'currency',
           'status', 'note', 'fromName', 'toName', 'createdAt'
         ])
         && data.txRef is string && data.txRef.size() >= 4 && data.txRef.size() <= 50
         && isValidId(data.idempotencyKey)
-        && data.txType in ['transfer', 'topup', 'purchase', 'commission', 'refund', 'point_pay']
+        && data.txType in ['transfer', 'topup', 'purchase', 'commission', 'refund', 'point_pay', 'exchange']
         && data.fromAccountId is string && data.fromAccountId.size() <= 128
         && data.toAccountId is string && data.toAccountId.size() <= 128
         && data.fromOwnerUid is string && data.fromOwnerUid.size() <= 128
@@ -195,6 +196,7 @@ service cloud.firestore {
         && data.participants is list && data.participants.size() >= 1 && data.participants.size() <= 2 && data.participants[0] is string
         && data.amount is number && data.amount > 0 && data.amount <= 100000000
         && data.fee is number && data.fee >= 0
+        && (!('currency' in data) || data.currency in ['YER', 'SAR'])
         && data.status in ['completed', 'pending', 'rejected']
         && data.note is string && data.note.size() <= 300
         && data.fromName is string && data.fromName.size() <= 150
@@ -209,14 +211,15 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'txRef', 'idempotencyKey', 'accountId', 'ownerUid', 'txType',
-          'side', 'amount', 'balanceBefore', 'balanceAfter', 'note', 'createdAt'
+          'side', 'currency', 'amount', 'balanceBefore', 'balanceAfter', 'note', 'createdAt'
         ])
         && data.txRef is string && data.txRef.size() >= 4 && data.txRef.size() <= 50
         && isValidId(data.idempotencyKey)
         && isValidId(data.accountId)
         && isValidId(data.ownerUid)
-        && data.txType in ['transfer', 'topup', 'purchase', 'commission', 'refund', 'point_pay']
+        && data.txType in ['transfer', 'topup', 'purchase', 'commission', 'refund', 'point_pay', 'exchange']
         && data.side in ['debit', 'credit']
+        && (!('currency' in data) || data.currency in ['YER', 'SAR'])
         && data.amount is number && data.amount > 0
         && data.balanceBefore is number && data.balanceBefore >= 0
         && data.balanceAfter is number && data.balanceAfter >= 0
@@ -233,7 +236,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'orderRef', 'accountId', 'ownerUid', 'customerName', 'idempotencyKey',
           'paymentMethod', 'category', 'serviceName', 'packageName', 'target',
-          'amount', 'status', 'createdAt', 'updatedAt'
+          'amount', 'promoCode', 'discountAmount', 'status', 'createdAt', 'updatedAt'
         ])
         && data.orderRef is string && data.orderRef.size() >= 4 && data.orderRef.size() <= 50
         && isValidId(data.accountId)
@@ -246,6 +249,8 @@ service cloud.firestore {
         && data.packageName is string && data.packageName.size() >= 1 && data.packageName.size() <= 120
         && data.target is string && data.target.size() >= 1 && data.target.size() <= 120
         && data.amount is number && data.amount > 0 && data.amount <= 100000000
+        && (!('promoCode' in data) || (data.promoCode is string && data.promoCode.size() <= 40))
+        && (!('discountAmount' in data) || (data.discountAmount is number && data.discountAmount >= 0 && data.discountAmount <= 10000000))
         && data.status in ['pending', 'completed', 'failed', 'rejected']
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -258,8 +263,9 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'requestRef', 'accountId', 'ownerUid', 'customerName', 'customerCode',
-          'bankName', 'amount', 'currency', 'originalAmount', 'exchangeRate',
-          'referenceNo', 'receiptData', 'status', 'createdAt', 'updatedAt'
+          'bankName', 'bankAccountNumber', 'amount', 'currency', 'creditCurrency',
+          'originalAmount', 'exchangeRate', 'referenceNo', 'receiptData',
+          'status', 'createdAt', 'updatedAt'
         ])
         && data.requestRef is string && data.requestRef.size() >= 4 && data.requestRef.size() <= 50
         && isValidId(data.accountId)
@@ -267,8 +273,10 @@ service cloud.firestore {
         && data.customerName is string && data.customerName.size() <= 150
         && data.customerCode is string && data.customerCode.size() <= 20
         && data.bankName in ['الحساب اليمني', 'الحساب السعودي', 'الكريمي', 'أم فلوس', 'ون كاش', 'حوالة']
+        && (!('bankAccountNumber' in data) || (data.bankAccountNumber is string && data.bankAccountNumber.size() <= 40))
         && data.amount is number && data.amount > 0 && data.amount <= 100000000
         && (!('currency' in data) || data.currency in ['YER', 'SAR'])
+        && (!('creditCurrency' in data) || data.creditCurrency in ['YER', 'SAR'])
         && (!('originalAmount' in data) || (data.originalAmount is number && data.originalAmount > 0 && data.originalAmount <= 10000000))
         && (!('exchangeRate' in data) || (data.exchangeRate is number && data.exchangeRate >= 1 && data.exchangeRate <= 10000))
         && (!('referenceNo' in data) || (data.referenceNo is string && data.referenceNo.size() <= 80))
@@ -276,6 +284,32 @@ service cloud.firestore {
         && data.status in ['pending', 'approved', 'rejected']
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
+    }
+
+    function isValidPromoCode(data) {
+      return data.keys().hasAll(['code', 'discountType', 'discountValue', 'maxUses', 'usedCount', 'isActive', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['code', 'discountType', 'discountValue', 'maxUses', 'usedCount', 'isActive', 'createdAt', 'updatedAt'])
+        && data.code is string && data.code.size() >= 3 && data.code.size() <= 30 && data.code.matches('^[A-Z0-9_\\-]+$')
+        && data.discountType in ['percent', 'fixed']
+        && data.discountValue is number && data.discountValue > 0 && data.discountValue <= 1000000
+        && data.maxUses is number && data.maxUses >= 1 && data.maxUses <= 1000000
+        && data.usedCount is number && data.usedCount >= 0 && data.usedCount <= 1000000
+        && data.isActive is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidBankRef(data) {
+      return data.keys().hasAll(['bankName', 'referenceNo', 'requestId', 'accountId', 'amount', 'currency', 'approvedBy', 'createdAt'])
+        && data.keys().hasOnly(['bankName', 'referenceNo', 'requestId', 'accountId', 'amount', 'currency', 'approvedBy', 'createdAt'])
+        && data.bankName is string && data.bankName.size() <= 60
+        && data.referenceNo is string && data.referenceNo.size() >= 1 && data.referenceNo.size() <= 80
+        && isValidId(data.requestId)
+        && isValidId(data.accountId)
+        && data.amount is number && data.amount > 0
+        && data.currency in ['YER', 'SAR']
+        && isValidId(data.approvedBy)
+        && data.createdAt is timestamp;
     }
 
     function isValidShortPayCode(data) {
@@ -437,7 +471,7 @@ service cloud.firestore {
       allow delete: if isSuperAdmin() && isValidId(lookupKey);
     }
 
-    // Wallets (YER only, non-negative balance, commission settlement + atomic counterparty credit)
+    // Wallets (YER + optional SAR balance, non-negative, commission settlement + atomic exchange + counterparty credit)
     match /wallets/{accountId} {
       allow get: if isSignedIn() && isValidId(accountId) && (existing().ownerUid == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (isAdmin() || existing().ownerUid == request.auth.uid);
@@ -446,7 +480,11 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && (
           isAccountant() ||
-          (incoming().ownerUid == request.auth.uid && incoming().balance == 0 && incoming().totalTransfers == 0 && incoming().totalPurchases == 0)
+          (incoming().ownerUid == request.auth.uid
+            && incoming().balance == 0
+            && (!('sarBalance' in incoming()) || incoming().sarBalance == 0)
+            && incoming().totalTransfers == 0
+            && incoming().totalPurchases == 0)
         );
       allow update: if isSignedIn() && isValidId(accountId) && isValidWallet(incoming())
         && incoming().accountId == existing().accountId
@@ -467,6 +505,14 @@ service cloud.firestore {
             && existing().commissionBalance > 0
             && incoming().balance == existing().balance + existing().commissionBalance
             && incoming().diff(existing()).affectedKeys().hasOnly(['balance', 'commissionBalance', 'lastTxKey', 'updatedAt'])) ||
+          // Owner exchanges YER <-> SAR atomically backed by matching exchange transaction
+          (existing().ownerUid == request.auth.uid
+            && ('lastTxKey' in incoming())
+            && ('sarBalance' in incoming())
+            && incoming().diff(existing()).affectedKeys().hasOnly(['balance', 'sarBalance', 'lastTxKey', 'updatedAt'])
+            && existsAfter(/databases/$(database)/documents/transactions/$(incoming().lastTxKey))
+            && getAfter(/databases/$(database)/documents/transactions/$(incoming().lastTxKey)).data.txType == 'exchange'
+            && getAfter(/databases/$(database)/documents/transactions/$(incoming().lastTxKey)).data.fromOwnerUid == request.auth.uid) ||
           // Counterparty credits recipient wallet (+ optional point commission) paired with matching tx doc
           (existing().ownerUid != request.auth.uid
             && ('lastTxKey' in incoming())
@@ -589,6 +635,38 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminReply', 'updatedAt']);
       allow delete: if false;
+    }
+
+    // Promo / discount codes for service order invoices (never adds free wallet balance)
+    match /promo_codes/{code} {
+      allow get: if isSignedIn() && isValidId(code);
+      allow list: if isAccountant();
+      allow create: if isAccountant() && isValidId(code) && isValidPromoCode(incoming())
+        && incoming().code == code
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(code) && isValidPromoCode(incoming())
+        && incoming().code == existing().code
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAccountant() ||
+          (isSignedIn()
+            && existing().isActive == true
+            && existing().usedCount < existing().maxUses
+            && incoming().usedCount == existing().usedCount + 1
+            && incoming().diff(existing()).affectedKeys().hasOnly(['usedCount', 'updatedAt']))
+        );
+      allow delete: if isAccountant() && isValidId(code);
+    }
+
+    // Immutable bank receipt reference registry (prevents double-crediting the same bank transfer)
+    match /bank_refs/{refKey} {
+      allow get, list: if isAccountant();
+      allow create: if isAccountant() && isValidId(refKey) && isValidBankRef(incoming())
+        && incoming().approvedBy == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
     }
 
     // Immutable admin audit logs

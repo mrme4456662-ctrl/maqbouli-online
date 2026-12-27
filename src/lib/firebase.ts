@@ -1,11 +1,22 @@
 import { initializeApp } from 'firebase/app';
-import { getAuth, GoogleAuthProvider, signInAnonymously, signInWithPopup, signOut } from 'firebase/auth';
+import {
+  browserLocalPersistence,
+  getAuth,
+  GoogleAuthProvider,
+  setPersistence,
+  signInAnonymously,
+  signInWithPopup,
+  signOut,
+} from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
 const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
+setPersistence(auth, browserLocalPersistence).catch(() => {
+  // Ignore if browser/WebView restricts explicit persistence setup
+});
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 
@@ -62,28 +73,68 @@ export function handleFirestoreError(
 }
 
 export async function testConnection(): Promise<void> {
+  if (!auth.currentUser) return;
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
-  } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.warn('Please check your Firebase configuration or network connection.');
+  } catch {
+    // Offline or restricted — ignore silently during boot
+  }
+}
+
+function mapFirebaseAuthError(error: unknown, context: 'google' | 'anonymous'): string {
+  const code = (error as { code?: string })?.code || '';
+  const message = error instanceof Error ? error.message : '';
+
+  if (code === 'auth/network-request-failed') {
+    return 'تعذر الاتصال بالإنترنت. تحقق من الشبكة وحاول مجدداً.';
+  }
+  if (code === 'auth/too-many-requests') {
+    return 'محاولات تسجيل دخول كثيرة جداً. انتظر دقائق ثم أعد المحاولة.';
+  }
+  if (code === 'auth/user-disabled') {
+    return 'تم تعطيل هذا الحساب من قبل الإدارة.';
+  }
+
+  if (context === 'google') {
+    if (code === 'auth/popup-closed-by-user') {
+      return 'تم إغلاق نافذة تسجيل الدخول بحساب Google قبل الإكمال.';
+    }
+    if (code === 'auth/cancelled-popup-request') {
+      return 'تم إلغاء الطلب السابق. اضغط مرة أخرى للمتابعة بحساب Google.';
+    }
+    if (
+      code === 'auth/popup-blocked' ||
+      code === 'auth/operation-not-supported-in-this-environment' ||
+      code === 'auth/web-storage-unsupported'
+    ) {
+      return 'المتصفح أو التطبيق منع فتح نافذة Google. جرّب زر "الدخول المباشر برقم الهاتف" أو افتح التطبيق في متصفح Chrome.';
+    }
+    if (code === 'auth/unauthorized-domain') {
+      const host = typeof window !== 'undefined' ? window.location.hostname : '';
+      return `هذا النطاق (${host}) غير مصرح به في Firebase Auth. أضفه في Authorized domains أو استخدم الدخول المباشر برقم الهاتف.`;
+    }
+    if (code === 'auth/account-exists-with-different-credential') {
+      return 'هذا البريد مسجل بطريقة دخول مختلفة.';
+    }
+    if (code === 'auth/internal-error') {
+      return 'حدث خطأ داخلي أثناء الاتصال بـ Google. تحقق من اتصال الشبكة أو استخدم الدخول المباشر برقم الهاتف.';
+    }
+  } else {
+    if (code === 'auth/operation-not-allowed' || code === 'auth/admin-restricted-operation') {
+      return 'الدخول المباشر بدون Google غير مفعّل بعد في لوحة Firebase (Authentication ← Sign-in method ← Anonymous). فعّله أو استخدم المتابعة بحساب Google.';
     }
   }
+
+  return message && /[\u0600-\u06FF]/.test(message)
+    ? message
+    : 'تعذر تسجيل الدخول حالياً. تحقق من الاتصال بالإنترنت وحاول مجدداً.';
 }
 
 export async function signInWithGoogle() {
   try {
     return await signInWithPopup(auth, googleProvider);
   } catch (error) {
-    const code = (error as { code?: string })?.code || '';
-    if (
-      code === 'auth/popup-blocked' ||
-      code === 'auth/operation-not-supported-in-this-environment' ||
-      code === 'auth/web-storage-unsupported'
-    ) {
-      throw new Error('تعذر فتح نافذة Google داخل التطبيق. يرجى تسجيل الدخول برقم الهاتف وكلمة المرور أو تفعيل النوافذ المنبثقة.');
-    }
-    throw error;
+    throw new Error(mapFirebaseAuthError(error, 'google'));
   }
 }
 
@@ -91,13 +142,7 @@ export async function signInDirectPhoneSession() {
   try {
     return await signInAnonymously(auth);
   } catch (error) {
-    const code = (error as { code?: string })?.code || '';
-    if (code === 'auth/operation-not-allowed' || code === 'auth/admin-restricted-operation') {
-      throw new Error(
-        'الدخول المباشر بدون Google غير مفعّل بعد في Firebase (Authentication → Anonymous). فعّله من لوحة Firebase أو استخدم المتابعة بحساب Google.',
-      );
-    }
-    throw error;
+    throw new Error(mapFirebaseAuthError(error, 'anonymous'));
   }
 }
 

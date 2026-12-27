@@ -88,6 +88,7 @@
         "ownerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "currency": { "type": "string", "enum": ["YER"] },
         "balance": { "type": "number" },
+        "sarBalance": { "type": "number" },
         "totalTransfers": { "type": "number" },
         "totalPurchases": { "type": "number" },
         "commissionBalance": { "type": "number" },
@@ -104,7 +105,7 @@
       "properties": {
         "txRef": { "type": "string", "maxLength": 50 },
         "idempotencyKey": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "txType": { "type": "string", "enum": ["transfer", "topup", "purchase", "commission", "refund", "point_pay"] },
+        "txType": { "type": "string", "enum": ["transfer", "topup", "purchase", "commission", "refund", "point_pay", "exchange"] },
         "fromAccountId": { "type": "string", "maxLength": 128 },
         "toAccountId": { "type": "string", "maxLength": 128 },
         "fromOwnerUid": { "type": "string", "maxLength": 128 },
@@ -112,6 +113,7 @@
         "participants": { "type": "array" },
         "amount": { "type": "number" },
         "fee": { "type": "number" },
+        "currency": { "type": "string", "enum": ["YER", "SAR"] },
         "status": { "type": "string", "enum": ["completed", "pending", "rejected"] },
         "note": { "type": "string", "maxLength": 300 },
         "fromName": { "type": "string", "maxLength": 150 },
@@ -129,8 +131,9 @@
         "idempotencyKey": { "type": "string", "maxLength": 128 },
         "accountId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "ownerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "txType": { "type": "string", "enum": ["transfer", "topup", "purchase", "commission", "refund", "point_pay"] },
+        "txType": { "type": "string", "enum": ["transfer", "topup", "purchase", "commission", "refund", "point_pay", "exchange"] },
         "side": { "type": "string", "enum": ["debit", "credit"] },
+        "currency": { "type": "string", "enum": ["YER", "SAR"] },
         "amount": { "type": "number" },
         "balanceBefore": { "type": "number" },
         "balanceAfter": { "type": "number" },
@@ -155,6 +158,8 @@
         "packageName": { "type": "string", "maxLength": 120 },
         "target": { "type": "string", "maxLength": 120 },
         "amount": { "type": "number" },
+        "promoCode": { "type": "string", "maxLength": 40 },
+        "discountAmount": { "type": "number" },
         "status": { "type": "string", "enum": ["pending", "completed", "failed", "rejected"] },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -172,8 +177,10 @@
         "customerName": { "type": "string", "maxLength": 150 },
         "customerCode": { "type": "string", "maxLength": 20 },
         "bankName": { "type": "string", "enum": ["الحساب اليمني", "الحساب السعودي", "الكريمي", "أم فلوس", "ون كاش", "حوالة"] },
+        "bankAccountNumber": { "type": "string", "maxLength": 40 },
         "amount": { "type": "number" },
         "currency": { "type": "string", "enum": ["YER", "SAR"] },
+        "creditCurrency": { "type": "string", "enum": ["YER", "SAR"] },
         "originalAmount": { "type": "number" },
         "exchangeRate": { "type": "number" },
         "referenceNo": { "type": "string", "maxLength": 80 },
@@ -276,6 +283,38 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["ticketRef", "accountId", "ownerUid", "customerName", "customerCode", "subject", "message", "status", "createdAt", "updatedAt"]
+    },
+    "PromoCode": {
+      "title": "PromoCode",
+      "description": "Invoice discount coupon managed by Admin/Accountant (no free wallet balance).",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "maxLength": 30 },
+        "discountType": { "type": "string", "enum": ["percent", "fixed"] },
+        "discountValue": { "type": "number" },
+        "maxUses": { "type": "number" },
+        "usedCount": { "type": "number" },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code", "discountType", "discountValue", "maxUses", "usedCount", "isActive", "createdAt", "updatedAt"]
+    },
+    "BankRef": {
+      "title": "BankRef",
+      "description": "Immutable bank receipt reference registry preventing duplicate credits.",
+      "type": "object",
+      "properties": {
+        "bankName": { "type": "string", "maxLength": 60 },
+        "referenceNo": { "type": "string", "maxLength": 80 },
+        "requestId": { "type": "string", "maxLength": 128 },
+        "accountId": { "type": "string", "maxLength": 128 },
+        "amount": { "type": "number" },
+        "currency": { "type": "string", "enum": ["YER", "SAR"] },
+        "approvedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["bankName", "referenceNo", "requestId", "accountId", "amount", "currency", "approvedBy", "createdAt"]
     }
   },
   "firestore": {
@@ -285,7 +324,7 @@
     "/counters/{counterId}": { "schema": { "$ref": "#/entities/AccountCounter" }, "description": "MQB sequence counters" },
     "/accounts/{accountId}": { "schema": { "$ref": "#/entities/Account" }, "description": "Private accounts and KYC records" },
     "/directory/{lookupKey}": { "schema": { "$ref": "#/entities/DirectoryEntry" }, "description": "Non-PII directory lookup index and point locator" },
-    "/wallets/{accountId}": { "schema": { "$ref": "#/entities/Wallet" }, "description": "YER wallets and point commissions" },
+    "/wallets/{accountId}": { "schema": { "$ref": "#/entities/Wallet" }, "description": "Dual-currency YER/SAR wallets and point commissions" },
     "/transactions/{idempotencyKey}": { "schema": { "$ref": "#/entities/Transaction" }, "description": "Atomic transactions keyed by idempotencyKey" },
     "/ledger_entries/{entryId}": { "schema": { "$ref": "#/entities/LedgerEntry" }, "description": "Double-entry ledger records" },
     "/orders/{orderId}": { "schema": { "$ref": "#/entities/Order" }, "description": "Service and package purchase orders" },
@@ -293,6 +332,8 @@
     "/short_pay_codes/{codeHash}": { "schema": { "$ref": "#/entities/ShortPayCode" }, "description": "Temporary 6-digit pay codes" },
     "/notifications/{notificationId}": { "schema": { "$ref": "#/entities/Notification" }, "description": "User notifications" },
     "/support_tickets/{ticketId}": { "schema": { "$ref": "#/entities/SupportTicket" }, "description": "Customer support tickets and disputes" },
+    "/promo_codes/{code}": { "schema": { "$ref": "#/entities/PromoCode" }, "description": "Invoice discount promo codes" },
+    "/bank_refs/{refKey}": { "schema": { "$ref": "#/entities/BankRef" }, "description": "Immutable bank receipt reference registry" },
     "/audit_logs/{logId}": { "schema": { "$ref": "#/entities/AuditLog" }, "description": "Admin audit logs" }
   }
 }

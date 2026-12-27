@@ -11,6 +11,9 @@ export const ADMIN_EMAIL = ADMIN_EMAILS[0];
 export const SUPPORT_WHATSAPP_PHONE = import.meta.env.VITE_SUPPORT_WHATSAPP || '770000000';
 export const BRAND_LOGO_URL = './icons/app-icon-192.png';
 export const BALANCE_CARD_BG_URL = './images/navy_gold_card_bg.jpg';
+export const APP_VERSION = '2.0.0';
+export const GITHUB_RELEASES_API = 'https://api.github.com/repos/mrme4456662-ctrl/maqbouli-online/releases/latest';
+export const GITHUB_RELEASES_PAGE = 'https://github.com/mrme4456662-ctrl/maqbouli-online/releases/latest';
 
 export const ACCOUNT_TYPE_LABELS: Record<AccountType, string> = {
   user: 'مستخدم',
@@ -75,7 +78,7 @@ export const TOPUP_BANK_ACCOUNTS: BankAccountInfo[] = [
     currency: 'SAR',
     accountHolder: 'المقبولي أونلاين',
     accountNumber: '3219539915',
-    hint: 'تحويل بالريال السعودي (SAR) ويُحوّل تلقائياً لليمني',
+    hint: 'تحويل بالريال السعودي (SAR) — إيداع في محفظة SAR أو تحويل لـ YER',
   },
   {
     name: 'الكريمي',
@@ -121,7 +124,7 @@ export const SERVICE_CATEGORIES: ServiceCategory[] = [
         targetPlaceholder: 'مثال: 48291034',
         packages: [
           { id: 'yl_1', name: '1,200 ألماس', priceYER: 1150, description: 'شحن فوري مباشر' },
-          { id: 'yl_2', name: '3,500 ألماس', priceYER: 3100, description: 'شحن مباشر مع مكافأة' },
+          { id: 'yl_2', name: '3,500 ألماس', priceYER: 3100, description: 'شحن مباشر سريع' },
           { id: 'yl_3', name: '10,000 ألماس', priceYER: 8500, description: 'باقة التوفير الكبرى' },
         ],
       },

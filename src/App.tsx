@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { AccountScreen, NotificationsScreen } from './components/AccountScreen';
 import { AdminPanel } from './components/AdminPanel';
+import { AppUpdateBanner } from './components/AppUpdateBanner';
 import { AuthScreens, ForcePasswordChangeScreen } from './components/AuthScreens';
 import { BiometricLockScreen } from './components/BiometricLockScreen';
 import { BrandLogo } from './components/BrandLogo';
@@ -40,6 +41,7 @@ import type {
   CustomerScreen,
   LedgerEntry,
   OrderRecord,
+  RepeatOrderDraft,
   ServiceCategory,
   StaffRoleType,
   Wallet,
@@ -69,6 +71,7 @@ function AlMaqbouliApp() {
   const [screen, setScreen] = useState<CustomerScreen>('home');
   const [selectedCategory, setSelectedCategory] = useState<ServiceCategory | null>(null);
   const [selectedServiceId, setSelectedServiceId] = useState<string | undefined>(undefined);
+  const [repeatDraft, setRepeatDraft] = useState<RepeatOrderDraft | null>(null);
   const [openKycModal, setOpenKycModal] = useState(false);
 
   const seenNotifIdsRef = useRef<Set<string>>(new Set());
@@ -290,6 +293,7 @@ function AlMaqbouliApp() {
   return (
     <div className="min-h-screen app-shell-bg flex justify-center">
       <div className="w-full max-w-[440px] min-h-screen phone-canvas-bg sm:border-x sm:border-[#ffd97d]/15 relative shadow-2xl overflow-x-hidden">
+        <AppUpdateBanner />
         {/* Live Toast Banner */}
         {liveToast && (
           <div className="no-print fixed top-3 left-1/2 -translate-x-1/2 w-[calc(100%-24px)] max-w-[416px] z-50 rounded-2xl bg-[#112642] border border-[#ffd97d]/60 shadow-2xl p-3.5 flex items-start gap-3">
@@ -353,11 +357,16 @@ function AlMaqbouliApp() {
                 account={activeAccount}
                 wallet={wallet}
                 ledger={ledger}
+                appSettings={appSettings}
                 unreadCount={unreadCount}
                 onNavigate={(next) => setScreen(next)}
                 onSelectCategory={(cat, svcId) => {
                   setSelectedCategory(cat);
                   setSelectedServiceId(svcId);
+                  setScreen('services');
+                }}
+                onRepeatDraft={(draft) => {
+                  setRepeatDraft(draft);
                   setScreen('services');
                 }}
                 onOpenKycReupload={() => {
@@ -391,6 +400,8 @@ function AlMaqbouliApp() {
                 wallet={wallet}
                 initialCategory={selectedCategory}
                 initialServiceId={selectedServiceId}
+                repeatDraft={repeatDraft}
+                onRepeatDraftConsumed={() => setRepeatDraft(null)}
                 onBack={() => setScreen('home')}
                 onOrderCreated={() => {}}
               />
@@ -418,6 +429,10 @@ function AlMaqbouliApp() {
               <OrdersScreen
                 orders={orders}
                 onOpenReceipt={(p) => setReceiptPayload(p)}
+                onRepeatOrder={(draft) => {
+                  setRepeatDraft(draft);
+                  setScreen('services');
+                }}
               />
             )}
 

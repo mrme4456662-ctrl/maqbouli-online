@@ -31,6 +31,7 @@ import {
   compressImageToDataUrl,
   isValidYemenPhone,
   normalizeYemenPhone,
+  toWesternDigits,
   toWhatsAppUrl,
   verifySecret,
 } from '../lib/crypto';
@@ -108,11 +109,12 @@ export function AuthScreens({
     e.preventDefault();
     setError('');
     if (!firebaseUser) {
-      setError('يرجى التحقق بحساب Google أولاً لتأمين جلستك.');
+      setError('يرجى التحقق بحساب Google أو الدخول المباشر برقم الهاتف أولاً.');
       return;
     }
-    const cleanId = identifier.trim();
-    if (!cleanId || !loginPassword.trim()) {
+    const cleanId = toWesternDigits(identifier).trim();
+    const cleanPass = loginPassword;
+    if (!cleanId || !cleanPass.trim()) {
       setError('يرجى إدخال رقم الهاتف أو كود MQB وكلمة المرور.');
       return;
     }
@@ -120,12 +122,12 @@ export function AuthScreens({
     try {
       const account = await getAccountByLoginIdentifier(cleanId);
       if (!account) {
-        setError('لم يتم العثور على حساب بهذا الرقم أو الكود.');
+        setError('لم يتم العثور على حساب بهذا الرقم أو الكود. تحقق من الرقم أو أنشئ حساباً جديداً.');
         return;
       }
-      const ok = await verifySecret(loginPassword, account.passwordHash);
+      const ok = await verifySecret(cleanPass, account.passwordHash);
       if (!ok) {
-        setError('كلمة المرور غير صحيحة.');
+        setError('كلمة المرور غير صحيحة. تأكد من الأحرف الكبيرة والصغيرة أو تواصل مع الدعم.');
         return;
       }
       onAuthenticated(account);
@@ -159,7 +161,10 @@ export function AuthScreens({
       setError('أدخل الاسم الكامل بشكل صحيح.');
       return;
     }
-    if (!isValidYemenPhone(phone)) {
+    const cleanPhone = normalizeYemenPhone(phone);
+    const cleanPin = toWesternDigits(regPin).trim();
+    const cleanIdNum = toWesternDigits(idNumber).trim();
+    if (!isValidYemenPhone(cleanPhone)) {
       setError('رقم الهاتف يجب أن يكون 9 أرقام يبدأ بـ 77 أو 73 أو 71 أو 70.');
       return;
     }
@@ -167,11 +172,11 @@ export function AuthScreens({
       setError('كلمة المرور يجب أن تكون 6 أحرف على الأقل.');
       return;
     }
-    if (!/^\d{4}(\d{2})?$/.test(regPin.trim())) {
+    if (!/^\d{4}(\d{2})?$/.test(cleanPin)) {
       setError('رمز PIN المحفظة يجب أن يكون 4 أو 6 أرقام.');
       return;
     }
-    if (!idNumber.trim()) {
+    if (!cleanIdNum) {
       setError('يرجى إدخال رقم الهوية.');
       return;
     }
@@ -179,9 +184,9 @@ export function AuthScreens({
     try {
       const { account } = await registerAccount({
         fullName,
-        phone: normalizeYemenPhone(phone),
+        phone: cleanPhone,
         password: regPassword,
-        pin: regPin,
+        pin: cleanPin,
         accountType,
         activityType: showBusinessSection ? activityType : '',
         activityName: showBusinessSection ? activityName : '',
@@ -189,7 +194,7 @@ export function AuthScreens({
         city: showBusinessSection ? city : '',
         district: showBusinessSection ? district : '',
         idType,
-        idNumber,
+        idNumber: cleanIdNum,
         idFrontData,
         idBackData,
       });
@@ -371,9 +376,18 @@ export function AuthScreens({
             </div>
 
             {error && (
-              <p className="text-xs text-[#ef4444] bg-[#ef4444]/10 border border-[#ef4444]/30 rounded-xl px-3 py-2.5">
-                {error}
-              </p>
+              <div className="space-y-2 text-xs text-[#ef4444] bg-[#ef4444]/10 border border-[#ef4444]/30 rounded-xl px-3 py-2.5">
+                <p>{error}</p>
+                {error.includes('مرتبط بمستخدم آخر') && (
+                  <button
+                    type="button"
+                    onClick={() => void signOutUser()}
+                    className="text-[#ffd97d] font-bold underline block"
+                  >
+                    تبديل حساب Google / الخروج من الجلسة الحالية
+                  </button>
+                )}
+              </div>
             )}
 
             <button type="submit" disabled={busy} className="btn-gold w-full">
@@ -473,7 +487,7 @@ export function AuthScreens({
                 required
                 maxLength={9}
                 value={phone}
-                onChange={(e) => setPhone(e.target.value.replace(/\D/g, '').slice(0, 9))}
+                onChange={(e) => setPhone(toWesternDigits(e.target.value).replace(/\D/g, '').slice(0, 9))}
                 placeholder="771234567"
                 className="input-navy ltr-num w-full px-3.5 text-sm"
               />
@@ -521,7 +535,7 @@ export function AuthScreens({
                   required
                   maxLength={6}
                   value={regPin}
-                  onChange={(e) => setRegPin(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                  onChange={(e) => setRegPin(toWesternDigits(e.target.value).replace(/\D/g, '').slice(0, 6))}
                   placeholder="••••"
                   className="input-navy ltr-num w-full px-3 text-sm"
                 />

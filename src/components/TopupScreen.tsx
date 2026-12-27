@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import { ArrowRight, ArrowLeftRight, Check, CheckCircle2, Copy, FileUp } from 'lucide-react';
 import { DEFAULT_SAR_TO_YER_RATE, TOPUP_BANK_ACCOUNTS } from '../data/catalog';
 import { submitTopupRequest } from '../lib/api';
-import { compressImageToDataUrl, formatYER } from '../lib/crypto';
+import { compressImageToDataUrl, formatYER, toWesternDigits } from '../lib/crypto';
 import type { Account, AppSettings, BankName, CurrencyCode } from '../types/app';
 
 interface TopupScreenProps {
@@ -14,6 +14,7 @@ interface TopupScreenProps {
 export function TopupScreen({ account, appSettings, onBack }: TopupScreenProps) {
   const sarRate = Number(appSettings?.sarToYerRate || DEFAULT_SAR_TO_YER_RATE);
   const [currency, setCurrency] = useState<CurrencyCode>('YER');
+  const [creditCurrency, setCreditCurrency] = useState<CurrencyCode>('YER');
   const [selectedBank, setSelectedBank] = useState<BankName>('الحساب اليمني');
   const [copiedBank, setCopiedBank] = useState<string>('');
   const [amountStr, setAmountStr] = useState('');
@@ -41,6 +42,7 @@ export function TopupScreen({ account, appSettings, onBack }: TopupScreenProps) 
   const handleCurrencyChange = (next: CurrencyCode) => {
     setCurrency(next);
     setSelectedBank(next === 'SAR' ? 'الحساب السعودي' : 'الحساب اليمني');
+    setCreditCurrency(next === 'SAR' ? 'SAR' : 'YER');
     setAmountStr('');
     setError('');
   };
@@ -66,26 +68,41 @@ export function TopupScreen({ account, appSettings, onBack }: TopupScreenProps) 
     }
   };
 
+  const selectedBankInfo = TOPUP_BANK_ACCOUNTS.find((b) => b.name === selectedBank);
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
-    if (!Number.isFinite(rawAmount) || rawAmount <= 0) {
+    const cleanAmt = Number(toWesternDigits(amountStr));
+    if (!Number.isFinite(cleanAmt) || cleanAmt <= 0) {
       setError('أدخل المبلغ الذي قمت بتحويله بشكل صحيح.');
       return;
     }
+    const finalRef = toWesternDigits(referenceNo).trim();
+    if (!finalRef) {
+      setError('أدخل رقم الإشعار/الحوالة البنكية لمنع تكرار الإيداع وللمطابقة المحاسبية الدقيقة.');
+      return;
+    }
+    const calcYer =
+      currency === 'SAR'
+        ? Math.round(cleanAmt * sarRate * 100) / 100
+        : Math.round(cleanAmt * 100) / 100;
+    const finalCreditAmount = currency === 'SAR' && creditCurrency === 'SAR' ? cleanAmt : calcYer;
     setBusy(true);
     try {
       const ref = await submitTopupRequest({
         account,
         bankName: selectedBank,
-        amount: convertedYer,
+        bankAccountNumber: selectedBankInfo?.accountNumber || '',
+        amount: finalCreditAmount,
         currency,
-        originalAmount: currency === 'SAR' ? rawAmount : undefined,
+        creditCurrency: currency === 'SAR' ? creditCurrency : 'YER',
+        originalAmount: currency === 'SAR' ? cleanAmt : undefined,
         exchangeRate: currency === 'SAR' ? sarRate : undefined,
-        referenceNo,
+        referenceNo: finalRef,
         receiptData,
       });
-      setDoneYer(convertedYer);
+      setDoneYer(calcYer);
       setDoneRef(ref);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'تعذر إرسال طلب التغذية.');
@@ -105,11 +122,18 @@ export function TopupScreen({ account, appSettings, onBack }: TopupScreenProps) 
           <p className="ltr-num text-[14px] text-[#ffd97d]">{doneRef}</p>
           <p className="text-[13px] text-[#9AA8BC] leading-relaxed">
             {currency === 'SAR' ? (
-              <>
-                تحويل <span className="ltr-num text-white font-bold">{formatYER(rawAmount)} SAR</span>{' '}
-                (المعادل <span className="ltr-num text-[#ffd97d] font-bold">{formatYER(doneYer)} YER</span> بسعر{' '}
-                <span className="ltr-num text-white">{sarRate}</span>) عبر {selectedBank}.
-              </>
+              creditCurrency === 'SAR' ? (
+                <>
+                  تحويل <span className="ltr-num text-white font-bold">{formatYER(rawAmount)} SAR</span>{' '}
+                  سيُضاف مباشرة إلى <span className="text-[#ffd97d] font-bold">محفظة الريال السعودي (SAR)</span> عبر {selectedBank}.
+                </>
+              ) : (
+                <>
+                  تحويل <span className="ltr-num text-white font-bold">{formatYER(rawAmount)} SAR</span>{' '}
+                  (المعادل <span className="ltr-num text-[#ffd97d] font-bold">{formatYER(doneYer)} YER</span> بسعر{' '}
+                  <span className="ltr-num text-white">{sarRate}</span>) عبر {selectedBank}.
+                </>
+              )
             ) : (
               <>
                 طلب تغذية بمبلغ <span className="ltr-num text-white font-bold">{formatYER(doneYer)} YER</span> عبر {selectedBank}.
@@ -165,16 +189,40 @@ export function TopupScreen({ account, appSettings, onBack }: TopupScreenProps) 
         </button>
       </div>
 
-      {/* SAR Exchange Rate Notice */}
+      {/* SAR Wallet Credit Choice + Exchange Rate */}
       {currency === 'SAR' && (
-        <div className="card-surface p-3.5 border-[#ffd97d]/40 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 text-[#ffd97d]">
-            <ArrowLeftRight className="w-4 h-4 shrink-0" />
-            <span className="text-xs font-bold">سعر الصرف المعتمد</span>
+        <div className="card-surface p-3.5 border-[#ffd97d]/40 space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-[#ffd97d]">
+              <ArrowLeftRight className="w-4 h-4 shrink-0" />
+              <span className="text-xs font-bold">سعر الصرف المعتمد</span>
+            </div>
+            <span className="ltr-num text-xs font-bold text-white">1 SAR = {sarRate} YER</span>
           </div>
-          <span className="ltr-num text-xs font-bold text-white">
-            1 SAR = {sarRate} YER
-          </span>
+          <div className="grid grid-cols-2 gap-1.5">
+            <button
+              type="button"
+              onClick={() => setCreditCurrency('SAR')}
+              className={`h-9 rounded-xl text-[11px] font-bold border ${
+                creditCurrency === 'SAR'
+                  ? 'bg-[#e6c36e] text-[#071222] border-[#ffd97d]'
+                  : 'bg-[#071222]/80 text-[#9AA8BC] border-white/10'
+              }`}
+            >
+              إيداع في محفظة SAR
+            </button>
+            <button
+              type="button"
+              onClick={() => setCreditCurrency('YER')}
+              className={`h-9 rounded-xl text-[11px] font-bold border ${
+                creditCurrency === 'YER'
+                  ? 'bg-[#e6c36e] text-[#071222] border-[#ffd97d]'
+                  : 'bg-[#071222]/80 text-[#9AA8BC] border-white/10'
+              }`}
+            >
+              تحويل تلقائي لـ YER
+            </button>
+          </div>
         </div>
       )}
 
@@ -259,21 +307,24 @@ export function TopupScreen({ account, appSettings, onBack }: TopupScreenProps) 
           />
           {currency === 'SAR' && convertedYer > 0 && (
             <div className="mt-2 rounded-xl bg-[#22c55e]/10 border border-[#22c55e]/35 px-3 py-2 flex items-center justify-between">
-              <span className="text-xs text-[#9AA8BC]">سيُضاف لمحفظتك</span>
+              <span className="text-xs text-[#9AA8BC]">
+                {creditCurrency === 'SAR' ? 'سيُضاف لمحفظة الريال السعودي' : 'سيُضاف لمحفظة الريال اليمني'}
+              </span>
               <span className="ltr-num text-sm font-bold text-[#22c55e]">
-                {formatYER(convertedYer)} YER
+                {creditCurrency === 'SAR' ? `${formatYER(rawAmount)} SAR` : `${formatYER(convertedYer)} YER`}
               </span>
             </div>
           )}
         </div>
 
         <div className="space-y-1">
-          <label className="text-xs text-[#9AA8BC] block">رقم الإشعار / الحوالة (اختياري)</label>
+          <label className="text-xs text-[#9AA8BC] block">رقم الإشعار / الحوالة البنكية (مطلوب للمطابقة ومنع التكرار)</label>
           <input
             type="text"
             dir="ltr"
+            required
             value={referenceNo}
-            onChange={(e) => setReferenceNo(e.target.value)}
+            onChange={(e) => setReferenceNo(toWesternDigits(e.target.value))}
             placeholder="رقم العملية في البنك"
             className="input-navy ltr-num w-full px-4 text-sm"
           />

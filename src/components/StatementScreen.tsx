@@ -9,6 +9,7 @@ const FILTERS: { id: 'all' | TxType; label: string }[] = [
   { id: 'transfer', label: 'تحويل' },
   { id: 'topup', label: 'تغذية' },
   { id: 'purchase', label: 'شراء' },
+  { id: 'exchange', label: 'تحويل عملة' },
   { id: 'commission', label: 'عمولة' },
   { id: 'refund', label: 'استرجاع' },
 ];
@@ -20,6 +21,7 @@ const TX_LABELS: Record<string, string> = {
   commission: 'عمولة نقطة',
   refund: 'استرجاع مبلغ',
   point_pay: 'دفع في نقطة',
+  exchange: 'تحويل عملة',
 };
 
 interface StatementScreenProps {
@@ -56,6 +58,7 @@ export function StatementScreen({ account, ledger, onBack, onOpenReceipt }: Stat
     let totalIn = 0;
     let totalOut = 0;
     for (const e of filtered) {
+      if (e.currency === 'SAR' || e.txType === 'exchange') continue;
       if (e.side === 'credit') totalIn += Number(e.amount || 0);
       else totalOut += Number(e.amount || 0);
     }
@@ -153,19 +156,20 @@ export function StatementScreen({ account, ledger, onBack, onOpenReceipt }: Stat
                 key={entry.id || `${entry.idempotencyKey}_${idx}`}
                 onClick={() => {
                   if (!onOpenReceipt) return;
+                  const cur = entry.currency === 'SAR' ? 'SAR' : 'YER';
                   onOpenReceipt({
                     title: TX_LABELS[entry.txType] || entry.txType,
                     ref: entry.txRef,
                     amount: entry.amount,
-                    currency: 'YER',
+                    currency: cur,
                     statusLabel: isCredit ? 'عملية واردة مكتملة' : 'عملية صادرة مكتملة',
                     statusTone: isCredit ? 'success' : 'warning',
                     date: entry.createdAt,
                     rows: [
                       { label: 'الحساب', value: `${account.fullName} (${account.code})` },
                       { label: 'البيان', value: entry.note },
-                      { label: 'الرصيد قبل', value: `${formatYER(entry.balanceBefore)} YER`, ltr: true },
-                      { label: 'الرصيد بعد', value: `${formatYER(entry.balanceAfter)} YER`, ltr: true },
+                      { label: 'الرصيد قبل', value: `${formatYER(entry.balanceBefore)} ${cur}`, ltr: true },
+                      { label: 'الرصيد بعد', value: `${formatYER(entry.balanceAfter)} ${cur}`, ltr: true },
                     ],
                   });
                 }}
@@ -196,7 +200,7 @@ export function StatementScreen({ account, ledger, onBack, onOpenReceipt }: Stat
                         isCredit ? 'text-[#22c55e]' : 'text-[#ef4444]'
                       }`}
                     >
-                      {isCredit ? '+' : '-'}{formatYER(entry.amount)}
+                      {isCredit ? '+' : '-'}{formatYER(entry.amount)} {entry.currency === 'SAR' ? 'SAR' : 'YER'}
                     </span>
                     {onOpenReceipt && (
                       <span className="no-print text-[10px] text-[#ffd97d] flex items-center gap-0.5">

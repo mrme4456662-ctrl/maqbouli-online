@@ -25,6 +25,8 @@ import {
   needsHashUpgrade,
   normalizeYemenPhone,
   sanitizeFirestoreId,
+  sha256Hex,
+  toWesternDigits,
   verifySecret,
 } from './crypto';
 import { auth, db, handleFirestoreError, OperationType } from './firebase';
@@ -45,6 +47,7 @@ import type {
   DirectoryEntry,
   IdType,
   OrderRecord,
+  PromoCode,
   ShortPayCode,
   StaffMember,
   StaffRoleType,
@@ -62,13 +65,14 @@ export function isUserAdminEmail(email?: string | null): boolean {
 }
 
 export async function lookupDirectory(rawInput: string): Promise<DirectoryEntry | null> {
-  const trimmed = rawInput.trim().toUpperCase();
+  const normalized = toWesternDigits(rawInput).trim();
+  const trimmed = normalized.toUpperCase();
   if (!trimmed) return null;
   let key = '';
   if (/^MQB-\d{5,8}$/.test(trimmed)) {
     key = trimmed;
   } else {
-    const phone = normalizeYemenPhone(rawInput);
+    const phone = normalizeYemenPhone(normalized);
     if (/^(77|73|71|70)\d{7}$/.test(phone)) {
       key = `PHONE_${phone}`;
     } else {
@@ -99,7 +103,7 @@ export async function getAccountByLoginIdentifier(raw: string): Promise<Account 
   const uid = auth.currentUser?.uid;
   if (!uid) return null;
   if (entry.ownerUid !== uid && !isUserAdminEmail(auth.currentUser?.email)) {
-    throw new Error('هذا الحساب مرتبط بمستخدم آخر. يرجى تسجيل الدخول بحساب Google المرتبط به أو إنشاء حساب جديد.');
+    throw new Error('هذا الحساب مرتبط بمستخدم آخر. يرجى تسجيل الدخول بحساب Google المرتبط به (أو استخدام نفس الجهاز/المتصفح)، أو إنشاء حساب جديد.');
   }
   return getAccountById(entry.accountId);
 }
@@ -199,6 +203,7 @@ export async function registerAccount(input: RegisterAccountInput): Promise<{ ac
         ownerUid: user.uid,
         currency: 'YER',
         balance: 0,
+        sarBalance: 0,
         totalTransfers: 0,
         totalPurchases: 0,
         updatedAt: serverTimestamp(),
@@ -251,7 +256,8 @@ export async function verifyAccountPinOrLock(account: Account, rawPin: string): 
   if (!account.hasPin || !account.pinHash) {
     throw new Error('لم يتم تعيين رمز PIN للمحفظة بعد. يرجى تعيينه من شاشة حسابي.');
   }
-  const ok = await verifySecret(rawPin.trim(), account.pinHash);
+  const cleanPin = toWesternDigits(rawPin).trim();
+  const ok = await verifySecret(cleanPin, account.pinHash);
   const accRef = doc(db, 'accounts', account.id);
   if (!ok) {
     const nextAttempts = (account.pinFailedAttempts || 0) + 1;
@@ -267,7 +273,7 @@ export async function verifyAccountPinOrLock(account: Account, rawPin: string): 
     throw new Error(`رمز PIN غير صحيح. تبقى لديك ${3 - nextAttempts} محاولة.`);
   }
   if (needsHashUpgrade(account.pinHash)) {
-    const upgradedPinHash = await hashSecret(rawPin.trim());
+    const upgradedPinHash = await hashSecret(cleanPin);
     await updateDoc(accRef, {
       pinHash: upgradedPinHash,
       pinFailedAttempts: 0,
@@ -296,13 +302,14 @@ export async function changeAccountPassword(account: Account, oldPassword: strin
 }
 
 export async function updateAccountPin(account: Account, currentPin: string, newPin: string): Promise<void> {
-  if (!/^\d{4}(\d{2})?$/.test(newPin.trim())) {
+  const cleanNewPin = toWesternDigits(newPin).trim();
+  if (!/^\d{4}(\d{2})?$/.test(cleanNewPin)) {
     throw new Error('رمز PIN يجب أن يكون 4 أو 6 أرقام.');
   }
   if (account.hasPin && account.pinHash) {
     await verifyAccountPinOrLock(account, currentPin);
   }
-  const pinHash = await hashSecret(newPin);
+  const pinHash = await hashSecret(cleanNewPin);
   await updateDoc(doc(db, 'accounts', account.id), {
     hasPin: true,
     pinHash,
@@ -548,6 +555,138 @@ export async function settlePointCommissions(account: Account): Promise<{ txRef:
   });
 }
 
+export async function exchangeWalletCurrency(params: {
+  account: Account;
+  direction: 'SAR_TO_YER' | 'YER_TO_SAR';
+  amount: number;
+  pin: string;
+}): Promise<{ txRef: string; yerAfter: number; sarAfter: number; convertedAmount: number; rate: number }> {
+  const { account, direction, amount, pin } = params;
+  if (account.isBlocked) throw new Error('حسابك محظور حالياً.');
+  if (!Number.isFinite(amount) || amount <= 0) throw new Error('أدخل مبلغاً صحيحاً أكبر من صفر.');
+  await verifyAccountPinOrLock(account, pin);
+
+  const settings = await getAppSettings();
+  const rate = Number(settings.sarToYerRate || DEFAULT_SAR_TO_YER_RATE);
+  if (!Number.isFinite(rate) || rate < 1) throw new Error('سعر الصرف غير متاح حالياً.');
+
+  const txKey = generateIdempotencyKey('fx');
+  const txRef = generateTxRef('FX');
+
+  return runTransaction(db, async (tx) => {
+    const walletRef = doc(db, 'wallets', account.id);
+    const wSnap = await tx.get(walletRef);
+    if (!wSnap.exists()) throw new Error('المحفظة غير موجودة.');
+
+    const yerBefore = Number(wSnap.data().balance || 0);
+    const sarBefore = Number(wSnap.data().sarBalance || 0);
+    const roundedIn = Math.round(amount * 100) / 100;
+
+    let yerAfter = yerBefore;
+    let sarAfter = sarBefore;
+    let convertedAmount = 0;
+    let note = '';
+
+    if (direction === 'SAR_TO_YER') {
+      if (sarBefore < roundedIn) throw new Error('رصيدك بالريال السعودي (SAR) غير كافٍ للتحويل.');
+      convertedAmount = Math.round(roundedIn * rate * 100) / 100;
+      sarAfter = Math.round((sarBefore - roundedIn) * 100) / 100;
+      yerAfter = Math.round((yerBefore + convertedAmount) * 100) / 100;
+      note = `تحويل ${roundedIn} SAR إلى ${convertedAmount} YER (بسعر ${rate})`;
+    } else {
+      if (yerBefore < roundedIn) throw new Error('رصيدك بالريال اليمني (YER) غير كافٍ للتحويل.');
+      convertedAmount = Math.round((roundedIn / rate) * 100) / 100;
+      if (convertedAmount <= 0) throw new Error('المبلغ صغير جداً للتحويل إلى SAR.');
+      yerAfter = Math.round((yerBefore - roundedIn) * 100) / 100;
+      sarAfter = Math.round((sarBefore + convertedAmount) * 100) / 100;
+      note = `تحويل ${roundedIn} YER إلى ${convertedAmount} SAR (بسعر ${rate})`;
+    }
+
+    tx.set(doc(db, 'transactions', txKey), {
+      txRef,
+      idempotencyKey: txKey,
+      txType: 'exchange',
+      fromAccountId: account.id,
+      toAccountId: account.id,
+      fromOwnerUid: account.ownerUid,
+      toOwnerUid: account.ownerUid,
+      participants: [account.ownerUid],
+      amount: roundedIn,
+      fee: 0,
+      currency: direction === 'SAR_TO_YER' ? 'SAR' : 'YER',
+      status: 'completed',
+      note: note.slice(0, 300),
+      fromName: direction === 'SAR_TO_YER' ? 'محفظة SAR' : 'محفظة YER',
+      toName: direction === 'SAR_TO_YER' ? 'محفظة YER' : 'محفظة SAR',
+      createdAt: serverTimestamp(),
+    });
+
+    tx.update(walletRef, {
+      balance: yerAfter,
+      sarBalance: sarAfter,
+      lastTxKey: txKey,
+      updatedAt: serverTimestamp(),
+    });
+
+    tx.set(doc(db, 'ledger_entries', `${txKey}_debit`), {
+      txRef,
+      idempotencyKey: txKey,
+      accountId: account.id,
+      ownerUid: account.ownerUid,
+      txType: 'exchange',
+      side: 'debit',
+      currency: direction === 'SAR_TO_YER' ? 'SAR' : 'YER',
+      amount: roundedIn,
+      balanceBefore: direction === 'SAR_TO_YER' ? sarBefore : yerBefore,
+      balanceAfter: direction === 'SAR_TO_YER' ? sarAfter : yerAfter,
+      note: note.slice(0, 300),
+      createdAt: serverTimestamp(),
+    });
+
+    tx.set(doc(db, 'ledger_entries', `${txKey}_credit`), {
+      txRef,
+      idempotencyKey: txKey,
+      accountId: account.id,
+      ownerUid: account.ownerUid,
+      txType: 'exchange',
+      side: 'credit',
+      currency: direction === 'SAR_TO_YER' ? 'YER' : 'SAR',
+      amount: convertedAmount,
+      balanceBefore: direction === 'SAR_TO_YER' ? yerBefore : sarBefore,
+      balanceAfter: direction === 'SAR_TO_YER' ? yerAfter : sarAfter,
+      note: note.slice(0, 300),
+      createdAt: serverTimestamp(),
+    });
+
+    return { txRef, yerAfter, sarAfter, convertedAmount, rate };
+  });
+}
+
+export function normalizePromoCode(raw: string): string {
+  return toWesternDigits(raw).trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 30);
+}
+
+export async function validatePromoCode(
+  rawCode: string,
+  orderAmount: number,
+): Promise<{ code: string; discountAmount: number; finalAmount: number; label: string }> {
+  const code = normalizePromoCode(rawCode);
+  if (code.length < 3) throw new Error('أدخل كود خصم صحيح (3 أحرف على الأقل).');
+  const snap = await getDoc(doc(db, 'promo_codes', code));
+  if (!snap.exists()) throw new Error('كود الخصم غير موجود.');
+  const promo = snap.data() as PromoCode;
+  if (!promo.isActive) throw new Error('كود الخصم غير فعّال حالياً.');
+  if (promo.usedCount >= promo.maxUses) throw new Error('تم استنفاذ عدد مرات استخدام هذا الكود.');
+  const rawDiscount =
+    promo.discountType === 'percent'
+      ? Math.round(((orderAmount * promo.discountValue) / 100) * 100) / 100
+      : Math.round(promo.discountValue * 100) / 100;
+  const discountAmount = Math.max(0, Math.min(rawDiscount, Math.max(0, orderAmount - 1)));
+  const finalAmount = Math.round((orderAmount - discountAmount) * 100) / 100;
+  const label = promo.discountType === 'percent' ? `خصم ${promo.discountValue}%` : `خصم ${promo.discountValue} YER`;
+  return { code, discountAmount, finalAmount, label };
+}
+
 export async function purchaseServiceOrder(params: {
   account: Account;
   category: string;
@@ -556,14 +695,16 @@ export async function purchaseServiceOrder(params: {
   target: string;
   amount: number;
   paymentMethod: 'wallet' | 'whatsapp';
+  promoCode?: string;
   pin?: string;
   idempotencyKey: string;
-}): Promise<{ orderRef: string; balanceAfter?: number }> {
-  const { account, category, serviceName, packageName, target, amount, paymentMethod, pin, idempotencyKey } = params;
+}): Promise<{ orderRef: string; balanceAfter?: number; finalAmount: number; discountAmount: number }> {
+  const { account, category, serviceName, packageName, target, amount, paymentMethod, promoCode, pin, idempotencyKey } = params;
   if (account.isBlocked) throw new Error('حسابك محظور حالياً.');
   const txKey = sanitizeFirestoreId(idempotencyKey);
   const orderRef = generateTxRef('ORD');
   const txRef = generateTxRef('PUR');
+  const cleanPromo = promoCode ? normalizePromoCode(promoCode) : '';
 
   if (paymentMethod === 'wallet') {
     await verifyAccountPinOrLock(account, pin || '');
@@ -575,7 +716,36 @@ export async function purchaseServiceOrder(params: {
       const existingOrder = await tx.get(orderDocRef);
       if (existingOrder.exists()) {
         const wSnap = await tx.get(doc(db, 'wallets', account.id));
-        return { orderRef: String(existingOrder.data().orderRef), balanceAfter: Number(wSnap.data()?.balance || 0) };
+        const d = existingOrder.data();
+        return {
+          orderRef: String(d.orderRef),
+          balanceAfter: Number(wSnap.data()?.balance || 0),
+          finalAmount: Number(d.amount || amount),
+          discountAmount: Number(d.discountAmount || 0),
+        };
+      }
+
+      let finalAmount = amount;
+      let discountAmount = 0;
+
+      if (cleanPromo) {
+        const promoRef = doc(db, 'promo_codes', cleanPromo);
+        const promoSnap = await tx.get(promoRef);
+        if (!promoSnap.exists()) throw new Error('كود الخصم غير موجود.');
+        const p = promoSnap.data() as PromoCode;
+        if (!p.isActive) throw new Error('كود الخصم غير فعّال حالياً.');
+        if (p.usedCount >= p.maxUses) throw new Error('تم استنفاذ عدد مرات استخدام كود الخصم.');
+        const rawDiscount =
+          p.discountType === 'percent'
+            ? Math.round(((amount * p.discountValue) / 100) * 100) / 100
+            : Math.round(p.discountValue * 100) / 100;
+        discountAmount = Math.max(0, Math.min(rawDiscount, Math.max(0, amount - 1)));
+        finalAmount = Math.round((amount - discountAmount) * 100) / 100;
+
+        tx.update(promoRef, {
+          usedCount: Number(p.usedCount || 0) + 1,
+          updatedAt: serverTimestamp(),
+        });
       }
 
       let balanceAfter: number | undefined;
@@ -586,8 +756,8 @@ export async function purchaseServiceOrder(params: {
         if (!walletSnap.exists()) throw new Error('المحفظة غير موجودة.');
         const before = Number(walletSnap.data().balance || 0);
         const totalPurchases = Number(walletSnap.data().totalPurchases || 0);
-        if (before < amount) throw new Error('رصيدك غير كافٍ لشراء هذه الباقة.');
-        balanceAfter = Number((before - amount).toFixed(2));
+        if (before < finalAmount) throw new Error('رصيدك غير كافٍ لشراء هذه الباقة.');
+        balanceAfter = Number((before - finalAmount).toFixed(2));
 
         tx.set(doc(db, 'transactions', txKey), {
           txRef,
@@ -598,10 +768,11 @@ export async function purchaseServiceOrder(params: {
           fromOwnerUid: account.ownerUid,
           toOwnerUid: '',
           participants: [account.ownerUid],
-          amount,
+          amount: finalAmount,
           fee: 0,
+          currency: 'YER',
           status: 'completed',
-          note: `${serviceName} - ${packageName} (${target})`,
+          note: `${serviceName} - ${packageName} (${target})${discountAmount > 0 ? ` [كود ${cleanPromo}: -${discountAmount}]` : ''}`.slice(0, 300),
           fromName: account.fullName,
           toName: 'المقبولي أونلاين',
           createdAt: serverTimestamp(),
@@ -609,7 +780,7 @@ export async function purchaseServiceOrder(params: {
 
         tx.update(walletRef, {
           balance: balanceAfter,
-          totalPurchases: Number((totalPurchases + amount).toFixed(2)),
+          totalPurchases: Number((totalPurchases + finalAmount).toFixed(2)),
           lastTxKey: txKey,
           updatedAt: serverTimestamp(),
         });
@@ -621,15 +792,16 @@ export async function purchaseServiceOrder(params: {
           ownerUid: account.ownerUid,
           txType: 'purchase',
           side: 'debit',
-          amount,
+          currency: 'YER',
+          amount: finalAmount,
           balanceBefore: before,
           balanceAfter,
-          note: `شراء ${serviceName} - ${packageName}`,
+          note: `شراء ${serviceName} - ${packageName}${discountAmount > 0 ? ` (خصم ${cleanPromo})` : ''}`.slice(0, 300),
           createdAt: serverTimestamp(),
         });
       }
 
-      tx.set(orderDocRef, {
+      const orderPayload: Record<string, unknown> = {
         orderRef,
         accountId: account.id,
         ownerUid: account.ownerUid,
@@ -640,16 +812,22 @@ export async function purchaseServiceOrder(params: {
         serviceName: serviceName.slice(0, 120),
         packageName: packageName.slice(0, 120),
         target: target.trim().slice(0, 120),
-        amount,
+        amount: finalAmount,
         status: 'pending',
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
-      });
+      };
+      if (cleanPromo && discountAmount > 0) {
+        orderPayload.promoCode = cleanPromo;
+        orderPayload.discountAmount = discountAmount;
+      }
 
-      return { orderRef, balanceAfter };
+      tx.set(orderDocRef, orderPayload);
+
+      return { orderRef, balanceAfter, finalAmount, discountAmount };
     });
   } catch (error) {
-    if (error instanceof Error && (error.message.includes('رصيدك') || error.message.includes('PIN'))) {
+    if (error instanceof Error && (error.message.includes('رصيدك') || error.message.includes('PIN') || error.message.includes('الخصم'))) {
       throw error;
     }
     handleFirestoreError(error, OperationType.WRITE, `orders/${txKey}`);
@@ -659,15 +837,47 @@ export async function purchaseServiceOrder(params: {
 export async function submitTopupRequest(params: {
   account: Account;
   bankName: BankName;
+  bankAccountNumber?: string;
   amount: number;
   currency?: CurrencyCode;
+  creditCurrency?: CurrencyCode;
   originalAmount?: number;
   exchangeRate?: number;
   referenceNo: string;
   receiptData: string;
 }): Promise<string> {
-  const { account, bankName, amount, currency = 'YER', originalAmount, exchangeRate, referenceNo, receiptData } = params;
+  const {
+    account,
+    bankName,
+    bankAccountNumber = '',
+    amount,
+    currency = 'YER',
+    creditCurrency = 'YER',
+    originalAmount,
+    exchangeRate,
+    referenceNo,
+    receiptData,
+  } = params;
   if (!Number.isFinite(amount) || amount <= 0) throw new Error('أدخل مبلغ التغذية الصحيح.');
+
+  const cleanRef = toWesternDigits(referenceNo).trim().slice(0, 80);
+  if (cleanRef) {
+    const existingMine = await getDocs(
+      query(collection(db, 'topup_requests'), where('ownerUid', '==', account.ownerUid), limit(50)),
+    );
+    const dup = existingMine.docs.find((d) => {
+      const data = d.data() as TopupRequest;
+      return (
+        data.status !== 'rejected' &&
+        data.bankName === bankName &&
+        toWesternDigits(data.referenceNo || '').trim() === cleanRef
+      );
+    });
+    if (dup) {
+      throw new Error(`رقم الإشعار البنكي (${cleanRef}) مسجل مسبقاً في طلب تغذية آخر.`);
+    }
+  }
+
   const reqId = generateIdempotencyKey('topreq');
   const requestRef = generateTxRef('TOP');
   const payload: Record<string, unknown> = {
@@ -677,9 +887,11 @@ export async function submitTopupRequest(params: {
     customerName: account.fullName,
     customerCode: account.code,
     bankName,
+    bankAccountNumber: toWesternDigits(bankAccountNumber).trim().slice(0, 40),
     amount: Math.round(amount * 100) / 100,
     currency,
-    referenceNo: referenceNo.trim().slice(0, 80),
+    creditCurrency: currency === 'SAR' ? creditCurrency : 'YER',
+    referenceNo: cleanRef,
     receiptData: receiptData.slice(0, 260000),
     status: 'pending',
     createdAt: serverTimestamp(),
@@ -939,6 +1151,17 @@ export async function adminRejectAndRefundOrder(order: OrderRecord, reason = 'ت
 
 export async function adminApproveTopupRequest(req: TopupRequest): Promise<void> {
   if (!req.id) return;
+  const cleanRef = toWesternDigits(req.referenceNo || '').trim();
+  const bankRefKey = cleanRef
+    ? `bref_${(await sha256Hex(`${req.bankName}:${cleanRef}`)).slice(0, 32)}`
+    : '';
+  const targetCurrency: CurrencyCode =
+    req.currency === 'SAR' && req.creditCurrency === 'SAR' ? 'SAR' : 'YER';
+  const creditAmount =
+    targetCurrency === 'SAR'
+      ? Math.round(Number(req.originalAmount || req.amount) * 100) / 100
+      : Math.round(Number(req.amount) * 100) / 100;
+
   await runTransaction(db, async (tx) => {
     const reqRef = doc(db, 'topup_requests', req.id!);
     const reqSnap = await tx.get(reqRef);
@@ -949,13 +1172,36 @@ export async function adminApproveTopupRequest(req: TopupRequest): Promise<void>
     const wSnap = await tx.get(walletRef);
     if (!wSnap.exists()) throw new Error('محفظة العميل غير موجودة.');
 
-    const before = Number(wSnap.data().balance || 0);
-    const after = Number((before + req.amount).toFixed(2));
+    if (bankRefKey) {
+      const bankRefDoc = doc(db, 'bank_refs', bankRefKey);
+      const bankRefSnap = await tx.get(bankRefDoc);
+      if (bankRefSnap.exists()) {
+        throw new Error(`تنبيه بنكي: رقم الإشعار (${cleanRef}) تم اعتماده وإضافة رصيده مسبقاً ولا يمكن تكراره.`);
+      }
+      tx.set(bankRefDoc, {
+        bankName: req.bankName,
+        referenceNo: cleanRef,
+        requestId: req.id!,
+        accountId: req.accountId,
+        amount: creditAmount,
+        currency: targetCurrency,
+        approvedBy: auth.currentUser?.uid || 'admin',
+        createdAt: serverTimestamp(),
+      });
+    }
+
+    const before =
+      targetCurrency === 'SAR'
+        ? Number(wSnap.data().sarBalance || 0)
+        : Number(wSnap.data().balance || 0);
+    const after = Number((before + creditAmount).toFixed(2));
     const txKey = sanitizeFirestoreId(`top_${req.id}`);
     const txRef = generateTxRef('TOP');
 
+    const acctHint = req.bankAccountNumber ? ` [${req.bankAccountNumber}]` : '';
+    const refHint = cleanRef ? ` - إشعار ${cleanRef}` : '';
     const sarNote =
-      req.currency === 'SAR' && req.originalAmount
+      req.currency === 'SAR' && req.originalAmount && targetCurrency === 'YER'
         ? ` (${req.originalAmount} SAR × ${req.exchangeRate || ''})`
         : '';
 
@@ -969,19 +1215,21 @@ export async function adminApproveTopupRequest(req: TopupRequest): Promise<void>
       fromOwnerUid: auth.currentUser?.uid || '',
       toOwnerUid: req.ownerUid,
       participants: [req.ownerUid],
-      amount: req.amount,
+      amount: creditAmount,
       fee: 0,
+      currency: targetCurrency,
       status: 'completed',
-      note: `تغذية عبر ${req.bankName}${sarNote} (${req.requestRef})`.slice(0, 300),
+      note: `تغذية عبر ${req.bankName}${acctHint}${sarNote}${refHint} (${req.requestRef})`.slice(0, 300),
       fromName: req.bankName,
       toName: req.customerName,
       createdAt: serverTimestamp(),
     });
-    tx.update(walletRef, {
-      balance: after,
-      lastTxKey: txKey,
-      updatedAt: serverTimestamp(),
-    });
+    tx.update(
+      walletRef,
+      targetCurrency === 'SAR'
+        ? { sarBalance: after, lastTxKey: txKey, updatedAt: serverTimestamp() }
+        : { balance: after, lastTxKey: txKey, updatedAt: serverTimestamp() },
+    );
     tx.set(doc(db, 'ledger_entries', `${txKey}_credit`), {
       txRef,
       idempotencyKey: txKey,
@@ -989,17 +1237,18 @@ export async function adminApproveTopupRequest(req: TopupRequest): Promise<void>
       ownerUid: req.ownerUid,
       txType: 'topup',
       side: 'credit',
-      amount: req.amount,
+      currency: targetCurrency,
+      amount: creditAmount,
       balanceBefore: before,
       balanceAfter: after,
-      note: `اعتماد تغذية ${req.bankName}${sarNote} - ${req.requestRef}`.slice(0, 300),
+      note: `اعتماد تغذية ${req.bankName}${acctHint}${sarNote}${refHint} - ${req.requestRef}`.slice(0, 300),
       createdAt: serverTimestamp(),
     });
     tx.set(doc(db, 'notifications', generateIdempotencyKey('notif')), {
       accountId: req.accountId,
       ownerUid: req.ownerUid,
       title: 'تم اعتماد التغذية وإضافة الرصيد',
-      body: `أُضيف ${req.amount.toLocaleString('en-US')} ريال إلى محفظتك (${txRef}).`,
+      body: `أُضيف ${creditAmount.toLocaleString('en-US')} ${targetCurrency} إلى محفظتك (${txRef}).`,
       kind: 'success',
       isRead: false,
       createdAt: serverTimestamp(),
@@ -1007,7 +1256,7 @@ export async function adminApproveTopupRequest(req: TopupRequest): Promise<void>
     tx.set(doc(db, 'audit_logs', generateIdempotencyKey('audit')), auditPayload(
       'topup_approved',
       req.accountId,
-      `اعتماد طلب تغذية ${req.requestRef} بمبلغ ${req.amount} ريال`,
+      `اعتماد تغذية ${req.requestRef} بمبلغ ${creditAmount} ${targetCurrency} (${req.bankName}${acctHint}${refHint})`.slice(0, 500),
     ));
   });
 }
@@ -1290,6 +1539,7 @@ export async function adminCreateQuickAccount(input: {
       ownerUid: adminUser.uid,
       currency: 'YER',
       balance: openingBalance,
+      sarBalance: 0,
       totalTransfers: 0,
       totalPurchases: 0,
       updatedAt: serverTimestamp(),
@@ -1573,6 +1823,58 @@ export async function adminReplyTicket(ticket: SupportTicket, reply: string, sta
   await batch.commit();
 }
 
+export async function adminFetchPromoCodes(): Promise<PromoCode[]> {
+  try {
+    const snap = await getDocs(query(collection(db, 'promo_codes'), limit(50)));
+    return snap.docs.map((d) => d.data() as PromoCode);
+  } catch {
+    return [];
+  }
+}
+
+export async function adminSavePromoCode(input: {
+  code: string;
+  discountType: 'percent' | 'fixed';
+  discountValue: number;
+  maxUses: number;
+  isActive: boolean;
+}): Promise<void> {
+  const code = normalizePromoCode(input.code);
+  if (code.length < 3) throw new Error('كود الخصم يجب أن يكون 3 أحرف/أرقام إنجليزية على الأقل.');
+  const discountValue = Number(input.discountValue);
+  const maxUses = Math.floor(Number(input.maxUses));
+  if (!Number.isFinite(discountValue) || discountValue <= 0) throw new Error('أدخل قيمة خصم صحيحة.');
+  if (input.discountType === 'percent' && discountValue > 90) throw new Error('نسبة الخصم لا تتجاوز 90%.');
+  if (!Number.isFinite(maxUses) || maxUses < 1) throw new Error('أدخل الحد الأقصى للاستخدام (1+).');
+  const ref = doc(db, 'promo_codes', code);
+  const existing = await getDoc(ref);
+  await setDoc(ref, {
+    code,
+    discountType: input.discountType,
+    discountValue,
+    maxUses,
+    usedCount: existing.exists() ? Number(existing.data().usedCount || 0) : 0,
+    isActive: input.isActive,
+    createdAt: existing.exists() ? existing.data().createdAt : serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+  await setDoc(doc(db, 'audit_logs', generateIdempotencyKey('audit')), auditPayload(
+    'promo_code_saved',
+    code,
+    `حفظ كود خصم ${code}: ${discountValue} ${input.discountType === 'percent' ? '%' : 'YER'}`,
+  ));
+}
+
+export async function adminDeletePromoCode(code: string): Promise<void> {
+  const normalized = normalizePromoCode(code);
+  await deleteDoc(doc(db, 'promo_codes', normalized));
+  await setDoc(doc(db, 'audit_logs', generateIdempotencyKey('audit')), auditPayload(
+    'promo_code_deleted',
+    normalized,
+    `حذف كود الخصم ${normalized}`,
+  ));
+}
+
 export async function adminFetchDashboardSnapshot(role: StaffRoleType = 'super_admin'): Promise<{
   accounts: Account[];
   wallets: Record<string, Wallet>;
@@ -1580,6 +1882,7 @@ export async function adminFetchDashboardSnapshot(role: StaffRoleType = 'super_a
   topupRequests: TopupRequest[];
   tickets: SupportTicket[];
   staffMembers: StaffMember[];
+  promoCodes: PromoCode[];
   settings: AppSettings;
   auditLogs: { id: string; action: string; details: string; createdAt: Timestamp }[];
 }> {
@@ -1592,7 +1895,7 @@ export async function adminFetchDashboardSnapshot(role: StaffRoleType = 'super_a
     }
   };
 
-  const [accDocs, walDocs, ordDocs, topDocs, audDocs, tktDocs, settings, staffMembers] = await Promise.all([
+  const [accDocs, walDocs, ordDocs, topDocs, audDocs, tktDocs, settings, staffMembers, promoCodes] = await Promise.all([
     safeDocs<Account>(getDocs(query(collection(db, 'accounts'), limit(200)))),
     safeDocs<Wallet>(getDocs(query(collection(db, 'wallets'), limit(200)))),
     safeDocs<OrderRecord>(getDocs(query(collection(db, 'orders'), limit(100)))),
@@ -1603,6 +1906,7 @@ export async function adminFetchDashboardSnapshot(role: StaffRoleType = 'super_a
       : safeDocs<SupportTicket>(getDocs(query(collection(db, 'support_tickets'), limit(80)))),
     getAppSettings(),
     role === 'super_admin' ? adminFetchStaffMembers() : Promise.resolve([]),
+    role === 'support' ? Promise.resolve([]) : adminFetchPromoCodes(),
   ]);
 
   const accounts = accDocs.map((d) => d.data());
@@ -1623,7 +1927,7 @@ export async function adminFetchDashboardSnapshot(role: StaffRoleType = 'super_a
     .map((d) => ({ id: d.id, ...d.data() }))
     .sort((a, b) => (b.createdAt?.toMillis?.() || 0) - (a.createdAt?.toMillis?.() || 0));
 
-  return { accounts, wallets, orders, topupRequests, tickets, staffMembers, settings, auditLogs };
+  return { accounts, wallets, orders, topupRequests, tickets, staffMembers, promoCodes, settings, auditLogs };
 }
 
 export async function findShortCodeAccountByPhone(phone: string): Promise<Account | null> {

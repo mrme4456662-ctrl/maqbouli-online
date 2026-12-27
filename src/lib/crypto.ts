@@ -140,8 +140,17 @@ export function generateTempPassword(): string {
   return `Mqb@${digits.slice(0, 4)}`;
 }
 
+export function toWesternDigits(raw: string): string {
+  return String(raw || '')
+    .replace(/[\u0660-\u0669]/g, (ch) => String(ch.charCodeAt(0) - 0x0660))
+    .replace(/[\u06F0-\u06F9]/g, (ch) => String(ch.charCodeAt(0) - 0x06F0));
+}
+
 export function normalizeYemenPhone(raw: string): string {
-  const digits = raw.replace(/\D/g, '');
+  const digits = toWesternDigits(raw).replace(/\D/g, '');
+  if (digits.startsWith('00967') && digits.length === 14) {
+    return digits.slice(5);
+  }
   if (digits.startsWith('967') && digits.length === 12) {
     return digits.slice(3);
   }

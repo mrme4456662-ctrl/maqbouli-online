@@ -3,7 +3,7 @@ import type { Timestamp } from 'firebase/firestore';
 export type AccountType = 'user' | 'agent' | 'merchant' | 'point';
 export type KycStatus = 'pending' | 'approved' | 'rejected' | 'reupload';
 export type IdType = 'national_id' | 'passport' | 'license' | '';
-export type TxType = 'transfer' | 'topup' | 'purchase' | 'commission' | 'refund' | 'point_pay';
+export type TxType = 'transfer' | 'topup' | 'purchase' | 'commission' | 'refund' | 'point_pay' | 'exchange';
 export type OrderStatus = 'pending' | 'completed' | 'failed' | 'rejected';
 export type TopupStatus = 'pending' | 'approved' | 'rejected';
 export type BankName =
@@ -66,6 +66,7 @@ export interface Wallet {
   ownerUid: string;
   currency: 'YER';
   balance: number;
+  sarBalance?: number;
   totalTransfers: number;
   totalPurchases: number;
   commissionBalance?: number;
@@ -85,6 +86,7 @@ export interface TransactionRecord {
   participants: string[];
   amount: number;
   fee: number;
+  currency?: CurrencyCode;
   status: 'completed' | 'pending' | 'rejected';
   note: string;
   fromName: string;
@@ -100,6 +102,7 @@ export interface LedgerEntry {
   ownerUid: string;
   txType: TxType;
   side: 'debit' | 'credit';
+  currency?: CurrencyCode;
   amount: number;
   balanceBefore: number;
   balanceAfter: number;
@@ -120,6 +123,8 @@ export interface OrderRecord {
   packageName: string;
   target: string;
   amount: number;
+  promoCode?: string;
+  discountAmount?: number;
   status: OrderStatus;
   createdAt: Timestamp;
   updatedAt: Timestamp;
@@ -133,8 +138,10 @@ export interface TopupRequest {
   customerName: string;
   customerCode: string;
   bankName: BankName;
+  bankAccountNumber?: string;
   amount: number;
   currency?: CurrencyCode;
+  creditCurrency?: CurrencyCode;
   originalAmount?: number;
   exchangeRate?: number;
   referenceNo?: string;
@@ -224,6 +231,34 @@ export interface SavedBeneficiary {
   fullName: string;
   accountType: AccountType;
   activityName?: string;
+}
+
+export interface PromoCode {
+  code: string;
+  discountType: 'percent' | 'fixed';
+  discountValue: number;
+  maxUses: number;
+  usedCount: number;
+  isActive: boolean;
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+
+export interface BillReminder {
+  id: string;
+  categoryTitle: string;
+  serviceName: string;
+  packageName: string;
+  target: string;
+  dayOfMonth: number;
+  amountYER: number;
+}
+
+export interface RepeatOrderDraft {
+  categoryTitle: string;
+  serviceName: string;
+  packageName: string;
+  target: string;
 }
 
 export type CustomerScreen =

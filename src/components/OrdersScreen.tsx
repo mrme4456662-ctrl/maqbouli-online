@@ -1,8 +1,8 @@
 import { useState } from 'react';
-import { CheckCircle2, Clock3, ReceiptText, X, XCircle } from 'lucide-react';
+import { CheckCircle2, Clock3, ReceiptText, RotateCcw, X, XCircle } from 'lucide-react';
 import type { ReceiptPayload } from './ReceiptModal';
 import { formatDateTimeAr, formatYER } from '../lib/crypto';
-import type { OrderRecord, OrderStatus } from '../types/app';
+import type { OrderRecord, OrderStatus, RepeatOrderDraft } from '../types/app';
 
 const STATUS_META: Record<OrderStatus, { label: string; color: string; bg: string; icon: typeof Clock3 }> = {
   pending: { label: 'قيد التنفيذ', color: 'text-[#f59e0b]', bg: 'bg-[#f59e0b]/12 border-[#f59e0b]/35', icon: Clock3 },
@@ -14,9 +14,10 @@ const STATUS_META: Record<OrderStatus, { label: string; color: string; bg: strin
 interface OrdersScreenProps {
   orders: OrderRecord[];
   onOpenReceipt?: (payload: ReceiptPayload) => void;
+  onRepeatOrder?: (draft: RepeatOrderDraft) => void;
 }
 
-export function OrdersScreen({ orders, onOpenReceipt }: OrdersScreenProps) {
+export function OrdersScreen({ orders, onOpenReceipt, onRepeatOrder }: OrdersScreenProps) {
   const [selected, setSelected] = useState<OrderRecord | null>(null);
 
   return (
@@ -163,7 +164,27 @@ export function OrdersScreen({ orders, onOpenReceipt }: OrdersScreenProps) {
               </button>
             )}
 
-            <button type="button" onClick={() => setSelected(null)} className="btn-gold w-full">
+            {onRepeatOrder && (
+              <button
+                type="button"
+                onClick={() => {
+                  const draft: RepeatOrderDraft = {
+                    categoryTitle: selected.category,
+                    serviceName: selected.serviceName,
+                    packageName: selected.packageName,
+                    target: selected.target,
+                  };
+                  setSelected(null);
+                  onRepeatOrder(draft);
+                }}
+                className="btn-gold w-full flex items-center justify-center gap-2"
+              >
+                <RotateCcw className="w-4 h-4" />
+                <span>إعادة هذا الطلب</span>
+              </button>
+            )}
+
+            <button type="button" onClick={() => setSelected(null)} className="w-full h-10 text-xs text-[#9AA8BC]">
               إغلاق
             </button>
           </div>

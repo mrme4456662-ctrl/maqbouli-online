@@ -5,8 +5,10 @@ import {
   CheckCircle2,
   Eye,
   EyeOff,
+  FileSpreadsheet,
   Headphones,
   KeyRound,
+  Landmark,
   ListChecks,
   Lock,
   MessageCircle,
@@ -14,6 +16,7 @@ import {
   RefreshCw,
   Search,
   Settings,
+  Tag,
   Trash2,
   Unlock,
   Users,
@@ -33,6 +36,7 @@ import {
   adminApproveOrder,
   adminApproveTopupRequest,
   adminCreateQuickAccount,
+  adminDeletePromoCode,
   adminDeleteStaffMember,
   adminDirectTopup,
   adminFetchDashboardSnapshot,
@@ -41,6 +45,7 @@ import {
   adminReplyTicket,
   adminRequestKycReupload,
   adminSaveAppSettings,
+  adminSavePromoCode,
   adminSaveStaffMember,
   adminToggleAccountBlock,
   adminUnlockAccountPin,
@@ -54,18 +59,34 @@ import {
   formatYER,
   generateActivationCode,
   isSameDay,
+  toWesternDigits,
   toWhatsAppUrl,
 } from '../lib/crypto';
 import type {
   Account,
   AccountType,
   OrderRecord,
+  PromoCode,
   StaffMember,
   StaffRoleType,
   SupportTicket,
   TopupRequest,
   Wallet,
 } from '../types/app';
+
+function downloadCsvReport(filename: string, headers: string[], rows: (string | number)[][]): void {
+  const esc = (v: string | number) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+  const csv = ['\uFEFF' + headers.map(esc).join(','), ...rows.map((r) => r.map(esc).join(','))].join('\n');
+  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
 
 const STAFF_ROLE_LABELS: Record<StaffRoleType, string> = {
   super_admin: 'مدير عام',
@@ -99,6 +120,11 @@ export function AdminPanel({ staffRole = 'super_admin', onBackToApp }: AdminPane
   const [topupRequests, setTopupRequests] = useState<TopupRequest[]>([]);
   const [tickets, setTickets] = useState<SupportTicket[]>([]);
   const [staffMembers, setStaffMembers] = useState<StaffMember[]>([]);
+  const [promoCodes, setPromoCodes] = useState<PromoCode[]>([]);
+  const [promoCodeInput, setPromoCodeInput] = useState('');
+  const [promoTypeInput, setPromoTypeInput] = useState<'percent' | 'fixed'>('percent');
+  const [promoValueInput, setPromoValueInput] = useState('10');
+  const [promoMaxUsesInput, setPromoMaxUsesInput] = useState('50');
   const [sarRateInput, setSarRateInput] = useState(String(DEFAULT_SAR_TO_YER_RATE));
   const [commPercentInput, setCommPercentInput] = useState(String(DEFAULT_POINT_COMMISSION_PERCENT));
   const [whatsappInput, setWhatsappInput] = useState(SUPPORT_WHATSAPP_PHONE);
@@ -164,6 +190,7 @@ export function AdminPanel({ staffRole = 'super_admin', onBackToApp }: AdminPane
       setTopupRequests(snap.topupRequests);
       setTickets(snap.tickets);
       setStaffMembers(snap.staffMembers);
+      setPromoCodes(snap.promoCodes);
       setSarRateInput(String(snap.settings.sarToYerRate));
       setCommPercentInput(String(snap.settings.pointCommissionPercent));
       setWhatsappInput(snap.settings.supportWhatsapp);
@@ -208,18 +235,47 @@ export function AdminPanel({ staffRole = 'super_admin', onBackToApp }: AdminPane
     }
   };
 
-  // KPI Counters (5 counters in 2 rows)
+  // KPI Counters (5 counters in 2 rows) + Real Bank Totals
   const kpis = useMemo(() => {
     const totalBalance = Object.values(wallets).reduce((sum, w) => sum + Number(w.balance || 0), 0);
+    const totalSarBalance = Object.values(wallets).reduce((sum, w) => sum + Number(w.sarBalance || 0), 0);
     const totalAccounts = accounts.length;
     const pendingOrdersCount =
       orders.filter((o) => o.status === 'pending').length +
       topupRequests.filter((t) => t.status === 'pending').length;
     const pointsCount = accounts.filter((a) => a.accountType === 'point').length;
     const todayTopups = topupRequests
-      .filter((t) => t.status === 'approved' && isSameDay(t.updatedAt || t.createdAt))
+      .filter(
+        (t) =>
+          t.status === 'approved' &&
+          t.creditCurrency !== 'SAR' &&
+          isSameDay(t.updatedAt || t.createdAt),
+      )
       .reduce((sum, t) => sum + Number(t.amount || 0), 0);
-    return { totalBalance, totalAccounts, pendingOrdersCount, pointsCount, todayTopups };
+    const yerBankApproved = topupRequests
+      .filter((t) => t.status === 'approved' && t.currency !== 'SAR')
+      .reduce((sum, t) => sum + Number(t.amount || 0), 0);
+    const sarBankApproved = topupRequests
+      .filter((t) => t.status === 'approved' && t.currency === 'SAR')
+      .reduce((sum, t) => sum + Number(t.originalAmount || t.amount || 0), 0);
+    const refCounts: Record<string, number> = {};
+    topupRequests.forEach((t) => {
+      const r = toWesternDigits(t.referenceNo || '').trim();
+      if (!r || t.status === 'rejected') return;
+      const k = `${t.bankName}:${r}`;
+      refCounts[k] = (refCounts[k] || 0) + 1;
+    });
+    return {
+      totalBalance,
+      totalSarBalance,
+      totalAccounts,
+      pendingOrdersCount,
+      pointsCount,
+      todayTopups,
+      yerBankApproved,
+      sarBankApproved,
+      refCounts,
+    };
   }, [accounts, wallets, orders, topupRequests]);
 
   const filteredAccounts = useMemo(() => {
@@ -383,6 +439,7 @@ export function AdminPanel({ staffRole = 'super_admin', onBackToApp }: AdminPane
   // =========================================================
   if (selectedAcc) {
     const accBal = wallets[selectedAcc.id]?.balance || 0;
+    const accSarBal = wallets[selectedAcc.id]?.sarBalance || 0;
     const activeCode = actCodeInput.trim() || generateActivationCode();
     const waActivationMsg = `أهلاً ${selectedAcc.fullName}، كود تفعيل حسابك (${selectedAcc.code}) في المقبولي أونلاين هو:\n${activeCode}`;
     return (
@@ -411,8 +468,12 @@ export function AdminPanel({ staffRole = 'super_admin', onBackToApp }: AdminPane
 
         <div className="card-surface p-4 space-y-2 text-[13px]">
           <div className="flex justify-between">
-            <span className="text-[#9AA8BC]">الرصيد الحالي</span>
+            <span className="text-[#9AA8BC]">رصيد الريال اليمني</span>
             <span className="ltr-num text-[#ffd97d] font-bold text-base">{formatYER(accBal)} YER</span>
+          </div>
+          <div className="flex justify-between">
+            <span className="text-[#9AA8BC]">رصيد الريال السعودي</span>
+            <span className="ltr-num text-white font-bold">{formatYER(accSarBal)} SAR</span>
           </div>
           <div className="flex justify-between">
             <span className="text-[#9AA8BC]">نوع الحساب</span>
@@ -687,31 +748,49 @@ export function AdminPanel({ staffRole = 'super_admin', onBackToApp }: AdminPane
               <h2 className="text-[14px] font-bold text-[#ffd97d]">طلبات التغذية البنكية</h2>
               {topupRequests
                 .filter((r) => r.status === 'pending')
-                .map((req) => (
-                  <div key={req.id} className="card-surface p-4 space-y-3">
-                    <div className="flex justify-between items-start gap-2">
-                      <div>
-                        <p className="text-sm font-bold text-white">{req.customerName}</p>
-                        <p className="text-xs text-[#9AA8BC]">
-                          <span className="ltr-num text-[#ffd97d]">{req.customerCode}</span> · {req.bankName}
-                        </p>
-                      </div>
-                      <div className="text-left shrink-0">
-                        <span className="ltr-num text-[15px] font-bold text-[#22c55e] block">
-                          {formatYER(req.amount)} YER
-                        </span>
-                        {req.currency === 'SAR' && req.originalAmount && (
-                          <span className="ltr-num text-[11px] text-[#ffd97d] block">
-                            {formatYER(req.originalAmount)} SAR × {req.exchangeRate || ''}
+                .map((req) => {
+                  const cleanRef = toWesternDigits(req.referenceNo || '').trim();
+                  const isDupRef = Boolean(cleanRef && (kpis.refCounts[`${req.bankName}:${cleanRef}`] || 0) > 1);
+                  const isCreditSar = req.currency === 'SAR' && req.creditCurrency === 'SAR';
+                  return (
+                    <div
+                      key={req.id}
+                      className={`card-surface p-4 space-y-3 ${isDupRef ? 'border-[#ef4444]' : ''}`}
+                    >
+                      <div className="flex justify-between items-start gap-2">
+                        <div>
+                          <p className="text-sm font-bold text-white">{req.customerName}</p>
+                          <p className="text-xs text-[#9AA8BC]">
+                            <span className="ltr-num text-[#ffd97d]">{req.customerCode}</span> · {req.bankName}
+                            {req.bankAccountNumber ? ` (${req.bankAccountNumber})` : ''}
+                          </p>
+                        </div>
+                        <div className="text-left shrink-0">
+                          <span className="ltr-num text-[15px] font-bold text-[#22c55e] block">
+                            {isCreditSar
+                              ? `${formatYER(req.originalAmount || req.amount)} SAR`
+                              : `${formatYER(req.amount)} YER`}
                           </span>
-                        )}
+                          <span className="text-[10px] text-[#ffd97d] font-bold block">
+                            {isCreditSar ? 'إيداع في محفظة SAR' : 'إيداع في محفظة YER'}
+                          </span>
+                          {req.currency === 'SAR' && req.originalAmount && !isCreditSar && (
+                            <span className="ltr-num text-[10px] text-[#9AA8BC] block">
+                              {formatYER(req.originalAmount)} SAR × {req.exchangeRate || ''}
+                            </span>
+                          )}
+                        </div>
                       </div>
-                    </div>
-                    {req.referenceNo && (
-                      <p className="text-xs text-[#9AA8BC]">
-                        رقم الإشعار: <span className="ltr-num text-white">{req.referenceNo}</span>
-                      </p>
-                    )}
+                      {isDupRef && (
+                        <p className="text-[11px] font-bold text-[#ef4444] bg-[#ef4444]/10 border border-[#ef4444]/40 rounded-lg px-2.5 py-1.5">
+                          تحذير: رقم الإشعار البنكي مكرر في طلب آخر! تحقق من كشف البنك قبل الاعتماد.
+                        </p>
+                      )}
+                      {req.referenceNo && (
+                        <p className="text-xs text-[#9AA8BC]">
+                          رقم الإشعار: <span className="ltr-num text-white">{req.referenceNo}</span>
+                        </p>
+                      )}
                     {req.receiptData && (
                       <img src={req.receiptData} alt="إشعار التحويل" className="w-full h-36 object-cover rounded-xl border border-white/10" />
                     )}
@@ -740,7 +819,8 @@ export function AdminPanel({ staffRole = 'super_admin', onBackToApp }: AdminPane
                       </div>
                     )}
                   </div>
-                ))}
+                  );
+                })}
             </div>
           )}
 
@@ -1067,6 +1147,228 @@ export function AdminPanel({ staffRole = 'super_admin', onBackToApp }: AdminPane
                 حفظ الإعدادات
               </button>
             </form>
+          )}
+
+          {/* Bank Reconciliation & CSV Reports Export */}
+          {canApproveMoney && (
+            <div className="card-surface p-4 space-y-3">
+              <div className="flex items-center gap-2 text-[#ffd97d]">
+                <Landmark className="w-4 h-4" />
+                <h2 className="text-[14px] font-bold">مطابقة الحسابات البنكية والتقارير</h2>
+              </div>
+              <div className="grid grid-cols-2 gap-2 text-xs">
+                <div className="rounded-xl bg-[#071222]/85 border border-white/10 p-2.5 space-y-0.5">
+                  <p className="text-[10px] text-[#9AA8BC]">الحساب اليمني (3185254018)</p>
+                  <p className="ltr-num text-sm font-bold text-[#22c55e]">{formatYER(kpis.yerBankApproved)} YER</p>
+                  <p className="text-[10px] text-[#9AA8BC]">أرصدة المحافظ: <span className="ltr-num text-white">{formatYER(kpis.totalBalance)}</span></p>
+                </div>
+                <div className="rounded-xl bg-[#071222]/85 border border-white/10 p-2.5 space-y-0.5">
+                  <p className="text-[10px] text-[#9AA8BC]">الحساب السعودي (3219539915)</p>
+                  <p className="ltr-num text-sm font-bold text-[#ffd97d]">{formatYER(kpis.sarBankApproved)} SAR</p>
+                  <p className="text-[10px] text-[#9AA8BC]">أرصدة المحافظ: <span className="ltr-num text-white">{formatYER(kpis.totalSarBalance)}</span></p>
+                </div>
+              </div>
+              <div className="grid grid-cols-3 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() =>
+                    downloadCsvReport(
+                      `maqbouli_accounts_${new Date().toISOString().slice(0, 10)}.csv`,
+                      ['الكود', 'الاسم', 'الهاتف', 'النوع', 'الحالة', 'رصيد YER', 'رصيد SAR', 'المدينة'],
+                      accounts.map((a) => [
+                        a.code,
+                        a.fullName,
+                        a.phone,
+                        ACCOUNT_TYPE_LABELS[a.accountType],
+                        a.kycStatus,
+                        wallets[a.id]?.balance || 0,
+                        wallets[a.id]?.sarBalance || 0,
+                        a.city || '',
+                      ]),
+                    )
+                  }
+                  className="h-10 rounded-xl bg-[#112642] border border-[#ffd97d]/30 text-[#ffd97d] text-[10px] font-bold flex items-center justify-center gap-1"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5" />
+                  <span>الحسابات</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    downloadCsvReport(
+                      `maqbouli_orders_${new Date().toISOString().slice(0, 10)}.csv`,
+                      ['المرجع', 'العميل', 'الخدمة', 'الباقة', 'المستهدف', 'المبلغ YER', 'كود خصم', 'الحالة', 'التاريخ'],
+                      orders.map((o) => [
+                        o.orderRef,
+                        o.customerName,
+                        o.serviceName,
+                        o.packageName,
+                        o.target,
+                        o.amount,
+                        o.promoCode || '',
+                        o.status,
+                        formatDateTimeAr(o.createdAt),
+                      ]),
+                    )
+                  }
+                  className="h-10 rounded-xl bg-[#112642] border border-[#ffd97d]/30 text-[#ffd97d] text-[10px] font-bold flex items-center justify-center gap-1"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5" />
+                  <span>الطلبات</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    downloadCsvReport(
+                      `maqbouli_topups_${new Date().toISOString().slice(0, 10)}.csv`,
+                      ['المرجع', 'العميل', 'البنك', 'رقم الحساب', 'رقم الإشعار', 'العملة', 'الأصل SAR', 'المبلغ المضاف', 'عملة المحفظة', 'الحالة', 'التاريخ'],
+                      topupRequests.map((t) => [
+                        t.requestRef,
+                        t.customerName,
+                        t.bankName,
+                        t.bankAccountNumber || '',
+                        t.referenceNo || '',
+                        t.currency || 'YER',
+                        t.originalAmount || '',
+                        t.amount,
+                        t.creditCurrency || 'YER',
+                        t.status,
+                        formatDateTimeAr(t.createdAt),
+                      ]),
+                    )
+                  }
+                  className="h-10 rounded-xl bg-[#112642] border border-[#ffd97d]/30 text-[#ffd97d] text-[10px] font-bold flex items-center justify-center gap-1"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5" />
+                  <span>الإيداعات</span>
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Promo / Discount Codes (Invoice Discount Only — No Free Balance) */}
+          {canApproveMoney && (
+            <div className="card-surface p-4 space-y-3">
+              <div className="flex items-center gap-2 text-[#ffd97d]">
+                <Tag className="w-4 h-4" />
+                <h2 className="text-[14px] font-bold">أكواد الخصم على الفواتير</h2>
+              </div>
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void runAction(async () => {
+                    await adminSavePromoCode({
+                      code: promoCodeInput,
+                      discountType: promoTypeInput,
+                      discountValue: Number(promoValueInput),
+                      maxUses: Number(promoMaxUsesInput),
+                      isActive: true,
+                    });
+                    setPromoCodeInput('');
+                  }, 'تم حفظ كود الخصم بنجاح.');
+                }}
+                className="space-y-2"
+              >
+                <div className="grid grid-cols-2 gap-2">
+                  <input
+                    type="text"
+                    dir="ltr"
+                    required
+                    value={promoCodeInput}
+                    onChange={(e) => setPromoCodeInput(toWesternDigits(e.target.value).toUpperCase())}
+                    placeholder="مثال: SAVE10"
+                    className="input-navy ltr-num w-full px-3 text-xs"
+                  />
+                  <select
+                    value={promoTypeInput}
+                    onChange={(e) => setPromoTypeInput(e.target.value as 'percent' | 'fixed')}
+                    className="input-navy w-full px-2.5 text-xs"
+                  >
+                    <option value="percent" className="bg-[#071222]">نسبة مئوية (%)</option>
+                    <option value="fixed" className="bg-[#071222]">مبلغ ثابت (YER)</option>
+                  </select>
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <input
+                    type="number"
+                    dir="ltr"
+                    min="1"
+                    required
+                    value={promoValueInput}
+                    onChange={(e) => setPromoValueInput(e.target.value)}
+                    placeholder={promoTypeInput === 'percent' ? 'النسبة %' : 'القيمة YER'}
+                    className="input-navy ltr-num w-full px-3 text-xs"
+                  />
+                  <input
+                    type="number"
+                    dir="ltr"
+                    min="1"
+                    required
+                    value={promoMaxUsesInput}
+                    onChange={(e) => setPromoMaxUsesInput(e.target.value)}
+                    placeholder="الحد الأقصى للاستخدام"
+                    className="input-navy ltr-num w-full px-3 text-xs"
+                  />
+                </div>
+                <button type="submit" disabled={actionBusy} className="btn-outline-gold w-full h-10 text-xs">
+                  حفظ / إضافة كود خصم
+                </button>
+              </form>
+
+              {promoCodes.length > 0 && (
+                <div className="space-y-2 border-t border-white/10 pt-2.5">
+                  {promoCodes.map((p) => (
+                    <div
+                      key={p.code}
+                      className="flex items-center justify-between gap-2 bg-[#071222]/80 rounded-xl p-2.5 text-xs"
+                    >
+                      <div className="min-w-0">
+                        <p className="ltr-num font-bold text-[#ffd97d]">{p.code}</p>
+                        <p className="text-[11px] text-[#9AA8BC]">
+                          خصم {p.discountValue} {p.discountType === 'percent' ? '%' : 'YER'} · الاستخدام:{' '}
+                          <span className="ltr-num text-white">{p.usedCount}/{p.maxUses}</span>
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          disabled={actionBusy}
+                          onClick={() =>
+                            void runAction(
+                              () =>
+                                adminSavePromoCode({
+                                  code: p.code,
+                                  discountType: p.discountType,
+                                  discountValue: p.discountValue,
+                                  maxUses: p.maxUses,
+                                  isActive: !p.isActive,
+                                }),
+                              p.isActive ? 'تم إيقاف كود الخصم.' : 'تم تفعيل كود الخصم.',
+                            )
+                          }
+                          className={`px-2 h-8 rounded-lg text-[10px] font-bold ${
+                            p.isActive
+                              ? 'bg-[#22c55e]/15 text-[#22c55e]'
+                              : 'bg-white/10 text-[#9AA8BC]'
+                          }`}
+                        >
+                          {p.isActive ? 'نشط' : 'موقوف'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={actionBusy}
+                          aria-label="حذف"
+                          onClick={() => void runAction(() => adminDeletePromoCode(p.code), 'تم حذف كود الخصم.')}
+                          className="w-8 h-8 rounded-lg bg-[#ef4444]/15 text-[#ef4444] flex items-center justify-center"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
           )}
 
           {/* Staff Roles Management (Super Admin only) */}
