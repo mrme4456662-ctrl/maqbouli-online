@@ -66,8 +66,9 @@ jobs:
       - name: Sync Capacitor Android project
         run: npx cap sync android
 
-      - name: Ensure camera permission and RTL support in AndroidManifest
+      - name: Set unique versionCode and ensure camera permission
         run: |
+          sed -i "s/versionCode [0-9]\+/versionCode ${{ github.run_number }}/g" android/app/build.gradle
           MANIFEST="android/app/src/main/AndroidManifest.xml"
           if [ -f "$MANIFEST" ]; then
             grep -q "android.permission.CAMERA" "$MANIFEST" || sed -i 's|<uses-permission android:name="android.permission.INTERNET" />|<uses-permission android:name="android.permission.INTERNET" />\n    <uses-permission android:name="android.permission.CAMERA" />\n    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />|' "$MANIFEST"
@@ -77,15 +78,42 @@ jobs:
       - name: Make Gradle wrapper executable
         run: chmod +x android/gradlew
 
-      - name: Build Debug APK (ready to install on Android)
+      - name: Build unsigned Release APK
         working-directory: android
-        run: ./gradlew assembleDebug --no-daemon
+        run: ./gradlew assembleRelease --no-daemon
 
-      - name: Rename and verify APK
+      - name: Zipalign, sign (v1+v2+v3), and verify installable APK
         run: |
           mkdir -p release-apk
-          cp android/app/build/outputs/apk/debug/app-debug.apk release-apk/almaqbouli-online.apk
-          ls -lh release-apk/almaqbouli-online.apk
+          BUILD_TOOLS="${ANDROID_HOME}/build-tools/35.0.0"
+          RAW_APK="android/app/build/outputs/apk/release/app-release-unsigned.apk"
+          ALIGNED_APK="release-apk/aligned.apk"
+          FINAL_APK="release-apk/almaqbouli-online.apk"
+          KEYSTORE_PATH="release-apk/signing.jks"
+          KS_PASS=$(openssl rand -hex 16)
+
+          keytool -genkeypair -v \
+            -keystore "$KEYSTORE_PATH" \
+            -alias almaqbouli \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -storepass "$KS_PASS" -keypass "$KS_PASS" \
+            -dname "CN=AlMaqbouli Online, O=AlMaqbouli, C=YE"
+
+          "$BUILD_TOOLS/zipalign" -p -f 4 "$RAW_APK" "$ALIGNED_APK"
+          "$BUILD_TOOLS/apksigner" sign \
+            --ks "$KEYSTORE_PATH" \
+            --ks-key-alias almaqbouli \
+            --ks-pass "pass:$KS_PASS" \
+            --key-pass "pass:$KS_PASS" \
+            --v1-signing-enabled true \
+            --v2-signing-enabled true \
+            --v3-signing-enabled true \
+            --out "$FINAL_APK" \
+            "$ALIGNED_APK"
+
+          "$BUILD_TOOLS/apksigner" verify --verbose "$FINAL_APK"
+          rm -f "$KEYSTORE_PATH" "$ALIGNED_APK"
+          ls -lh "$FINAL_APK"
 
       - name: Upload APK Artifact (ZIP)
         uses: actions/upload-artifact@v4
@@ -94,13 +122,13 @@ jobs:
           path: release-apk/almaqbouli-online.apk
           retention-days: 30
 
-      - name: Publish direct APK to Releases (no ZIP needed)
+      - name: Publish direct signed APK to Releases (no ZIP needed)
         if: startsWith(github.ref, 'refs/heads/') || github.event_name == 'workflow_dispatch'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest
           name: 'المقبولي أونلاين - آخر نسخة APK'
-          body: 'اضغط مباشرة على almaqbouli-online.apk لتحميل التطبيق وتثبيته على أندرويد (بدون فك ضغط).'
+          body: 'اضغط مباشرة على almaqbouli-online.apk لتحميل التطبيق الموقّع (v1+v2+v3) وتثبيته مباشرة على أندرويد.'
           files: release-apk/almaqbouli-online.apk
           make_latest: 'true'
 
