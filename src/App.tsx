@@ -50,20 +50,42 @@ function AlMaqbouliApp() {
 
   useEffect(() => {
     void testConnection();
-    const unsub = onAuthStateChanged(auth, (user) => {
-      setFirebaseUser(user);
-      setAuthReady(true);
-      if (!user) {
-        setActiveAccount(null);
-        setLinkedAccount(null);
-        setWallet(null);
-        setLedger([]);
-        setOrders([]);
-        setNotifications([]);
-        setView('customer');
+    let settled = false;
+    const timeoutId = window.setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        setAuthReady(true);
       }
-    });
-    return unsub;
+    }, 2500);
+
+    const unsub = onAuthStateChanged(
+      auth,
+      (user) => {
+        settled = true;
+        window.clearTimeout(timeoutId);
+        setFirebaseUser(user);
+        setAuthReady(true);
+        if (!user) {
+          setActiveAccount(null);
+          setLinkedAccount(null);
+          setWallet(null);
+          setLedger([]);
+          setOrders([]);
+          setNotifications([]);
+          setView('customer');
+        }
+      },
+      (err) => {
+        settled = true;
+        window.clearTimeout(timeoutId);
+        console.warn('Auth listener error:', err);
+        setAuthReady(true);
+      },
+    );
+    return () => {
+      window.clearTimeout(timeoutId);
+      unsub();
+    };
   }, []);
 
   // Watch own account document by uid
@@ -82,7 +104,11 @@ function AlMaqbouliApp() {
         }
       },
       (err) => {
-        handleFirestoreError(err, OperationType.GET, `accounts/${uid}`);
+        try {
+          handleFirestoreError(err, OperationType.GET, `accounts/${uid}`);
+        } catch {
+          setLinkedAccount(null);
+        }
       },
     );
     return unsub;
@@ -98,7 +124,13 @@ function AlMaqbouliApp() {
       (snap) => {
         setWallet(snap.exists() ? (snap.data() as Wallet) : null);
       },
-      (err) => handleFirestoreError(err, OperationType.GET, `wallets/${accountId}`),
+      (err) => {
+        try {
+          handleFirestoreError(err, OperationType.GET, `wallets/${accountId}`);
+        } catch {
+          // Keep last known wallet state on transient network failure
+        }
+      },
     );
 
     const unsubLedger = onSnapshot(
@@ -110,7 +142,13 @@ function AlMaqbouliApp() {
           .sort((a, b) => (b.createdAt?.toMillis?.() || 0) - (a.createdAt?.toMillis?.() || 0));
         setLedger(items);
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'ledger_entries'),
+      (err) => {
+        try {
+          handleFirestoreError(err, OperationType.LIST, 'ledger_entries');
+        } catch {
+          // Keep last known ledger on transient network failure
+        }
+      },
     );
 
     const unsubOrders = onSnapshot(
@@ -122,7 +160,13 @@ function AlMaqbouliApp() {
           .sort((a, b) => (b.createdAt?.toMillis?.() || 0) - (a.createdAt?.toMillis?.() || 0));
         setOrders(items);
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'orders'),
+      (err) => {
+        try {
+          handleFirestoreError(err, OperationType.LIST, 'orders');
+        } catch {
+          // Keep last known orders on transient network failure
+        }
+      },
     );
 
     const unsubNotifs = onSnapshot(
@@ -134,7 +178,13 @@ function AlMaqbouliApp() {
           .sort((a, b) => (b.createdAt?.toMillis?.() || 0) - (a.createdAt?.toMillis?.() || 0));
         setNotifications(items);
       },
-      (err) => handleFirestoreError(err, OperationType.LIST, 'notifications'),
+      (err) => {
+        try {
+          handleFirestoreError(err, OperationType.LIST, 'notifications');
+        } catch {
+          // Keep last known notifications on transient network failure
+        }
+      },
     );
 
     return () => {

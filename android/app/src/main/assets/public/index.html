@@ -2,7 +2,7 @@
 <html lang="ar" dir="rtl">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
     <title>المقبولي أونلاين | محفظة وسداد ونقاط حساب</title>
     <meta name="description" content="محفظة إلكترونية ونظام سداد وشبكة نقاط حساب في اليمن مع لوحة تحكم متكاملة للهاتف." />
     <meta property="og:title" content="المقبولي أونلاين | محفظة وسداد ونقاط حساب" />
@@ -13,17 +13,25 @@
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-    <link rel="manifest" href="/manifest.json" />
+    <link rel="icon" type="image/png" href="./icons/app-icon-192.png" />
+    <link rel="apple-touch-icon" href="./icons/app-icon-512.png" />
+    <link rel="manifest" href="./manifest.json" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
       href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Tajawal:wght@400;500;700;800&display=swap"
       rel="stylesheet"
     />
-    <script type="module" crossorigin src="/assets/index-CFR9poVw.js"></script>
-    <link rel="stylesheet" crossorigin href="/assets/index-DqebPrF_.css">
+    <script type="module" crossorigin src="./assets/index-DoudBy_4.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-DqebPrF_.css">
   </head>
-  <body class="bg-[#071222] text-white antialiased selection:bg-[#e6c36e]/30 selection:text-[#ffd97d]">
-    <div id="root"></div>
+  <body style="margin:0;background:#071222;color:#ffffff;font-family:'Tajawal',system-ui,sans-serif;" class="bg-[#071222] text-white antialiased selection:bg-[#e6c36e]/30 selection:text-[#ffd97d]">
+    <div id="root">
+      <div style="min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;background:linear-gradient(180deg,#071222 0%,#0b1b30 100%);color:#e6c36e;text-align:center;padding:24px;">
+        <img src="./icons/app-icon-192.png" alt="المقبولي أونلاين" style="width:92px;height:92px;border-radius:20px;border:1.5px solid #ffd97d;object-fit:cover;" />
+        <div style="font-size:20px;font-weight:800;">المقبولي أونلاين</div>
+        <div style="font-size:13px;color:#9AA8BC;">جاري تشغيل التطبيق...</div>
+      </div>
+    </div>
   </body>
 </html>

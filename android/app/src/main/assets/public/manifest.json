@@ -4,16 +4,22 @@
   "description": "محفظة إلكترونية ونظام سداد وشبكة نقاط حساب في اليمن",
   "lang": "ar",
   "dir": "rtl",
-  "start_url": "/",
+  "start_url": "./",
   "display": "standalone",
   "orientation": "portrait",
   "background_color": "#071222",
   "theme_color": "#071222",
   "icons": [
     {
-      "src": "/src/assets/images/almaqbouli_emblem_1798382615751.jpg",
+      "src": "./icons/app-icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "./icons/app-icon-512.png",
       "sizes": "512x512",
-      "type": "image/jpeg",
+      "type": "image/png",
       "purpose": "any maskable"
     }
   ]

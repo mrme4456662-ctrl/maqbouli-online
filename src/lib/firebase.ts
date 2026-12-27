@@ -66,13 +66,25 @@ export async function testConnection(): Promise<void> {
     await getDocFromServer(doc(db, 'test', 'connection'));
   } catch (error) {
     if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Please check your Firebase configuration.');
+      console.warn('Please check your Firebase configuration or network connection.');
     }
   }
 }
 
 export async function signInWithGoogle() {
-  return signInWithPopup(auth, googleProvider);
+  try {
+    return await signInWithPopup(auth, googleProvider);
+  } catch (error) {
+    const code = (error as { code?: string })?.code || '';
+    if (
+      code === 'auth/popup-blocked' ||
+      code === 'auth/operation-not-supported-in-this-environment' ||
+      code === 'auth/web-storage-unsupported'
+    ) {
+      throw new Error('تعذر فتح نافذة Google داخل التطبيق. يرجى تسجيل الدخول برقم الهاتف وكلمة المرور أو تفعيل النوافذ المنبثقة.');
+    }
+    throw error;
+  }
 }
 
 export async function signOutUser() {

@@ -6,12 +6,17 @@ import {defineConfig} from 'vite';
 
 export default defineConfig(() => {
   return {
+    // Use relative base so scripts, CSS, and assets always load cleanly inside Android WebView (Capacitor)
+    base: './',
+    build: {
+      target: 'es2020',
+      cssTarget: 'chrome90',
+    },
     plugins: [
       react(),
       tailwindcss(),
-      // Copies src/assets into dist/ so root-relative URLs like
-      // "/src/assets/images/..." (e.g. generate_image output) still resolve
-      // in production builds. Do not remove.
+      // Copies src/assets into dist/ so relative URLs like
+      // "./src/assets/images/..." still resolve in production & Capacitor builds.
       {
         name: 'copy-unbundled-src-assets',
         apply: 'build',
